@@ -39,6 +39,14 @@ class StatsTest(unittest.TestCase):
         self.assertIsNone(stats.stats_url({"note": "no id here"}))
         self.assertIsNone(stats.stats_url("not a dict"))
 
+    def test_stats_url_photo(self):
+        self.assertEqual(
+            stats.stats_url({"id": "123456789", "media_type": "photo"}),
+            "https://www.facebook.com/photo/?fbid=123456789")
+        # a photo id must never be guessed as a reel URL
+        self.assertNotIn("reel", stats.stats_url(
+            {"id": "123456789", "media_type": "photo"}) or "")
+
 
 class FakeResponse:
     def __init__(self, payload: dict):

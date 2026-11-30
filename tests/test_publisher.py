@@ -200,6 +200,100 @@ class GraphPublishRequestTest(unittest.TestCase):
         self.assertIn("403", str(ctx.exception))
 
 
+class PhotoPublishTest(unittest.TestCase):
+    """Photos publish to /{page-id}/photos, not /videos."""
+
+    def setUp(self):
+        self.tmp = Path(__file__).parent / "tmp-photo-publish"
+        self.tmp.mkdir(exist_ok=True)
+        self.photo = self.tmp / "pic.jpg"
+        self.photo.write_bytes(b"\xff\xd8\xff\xe0FAKEJPEG")
+        self.video = self.tmp / "clip.mp4"
+        self.video.write_bytes(b"\x00\x00\x00\x18ftypmp42FAKEVIDEO")
+
+    def tearDown(self):
+        for p in self.tmp.iterdir():
+            p.unlink()
+        self.tmp.rmdir()
+
+    def _capture_urlopen(self, body=b'{"id": "1122334455"}'):
+        seen = {}
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return body
+
+        def fake_urlopen(req, timeout=None):
+            seen["req"] = req
+            return FakeResp()
+
+        return seen, fake_urlopen
+
+    def test_posts_multipart_photo_to_page_photos_endpoint(self):
+        seen, fake = self._capture_urlopen()
+        with mock.patch.object(publisher.urllib.request, "urlopen", fake):
+            result = publisher.publish_page_photo(
+                "147624121772177", "صورة من الملعب",
+                self.photo, "token-news")
+        self.assertEqual(result, {"id": "1122334455"})
+        req = seen["req"]
+        self.assertEqual(
+            req.full_url,
+            "https://graph.facebook.com/v21.0/147624121772177/photos")
+        self.assertEqual(req.get_method(), "POST")
+        body = req.data
+        self.assertIn(b'name="access_token"\r\n\r\ntoken-news', body)
+        self.assertIn("صورة من الملعب".encode("utf-8"), body)
+        self.assertIn(b'name="source"; filename="pic.jpg"', body)
+        self.assertIn(b"FAKEJPEG", body)
+
+    def test_publish_routes_photo_to_photos_endpoint(self):
+        calls = {}
+
+        def fake_photo(page_id, text, photo_path, token):
+            calls["photo"] = (page_id, token)
+            return {"id": "p1"}
+
+        def fake_graph(page_id, text, video_path, token):
+            calls["video"] = (page_id, token)
+            return {"id": "v1"}
+
+        orig_photo = publisher.publish_page_photo
+        orig_graph = publisher.publish_page_graph
+        publisher.publish_page_photo = fake_photo
+        publisher.publish_page_graph = fake_graph
+        try:
+            with mock.patch.dict(
+                    "os.environ",
+                    {"FB_PAGE_ACCESS_TOKEN_147624121772177": "token-news"},
+                    clear=False):
+                publisher.publish(
+                    {"name": "NewsDz9", "page_id": "147624121772177"},
+                    "cap", self.photo, token="")
+                publisher.publish(
+                    {"name": "NewsDz9", "page_id": "147624121772177"},
+                    "cap", self.video, token="")
+        finally:
+            publisher.publish_page_photo = orig_photo
+            publisher.publish_page_graph = orig_graph
+        self.assertEqual(calls["photo"],
+                         ("147624121772177", "token-news"))
+        self.assertEqual(calls["video"],
+                         ("147624121772177", "token-news"))
+
+    def test_is_photo_path(self):
+        self.assertTrue(publisher.is_photo_path(Path("x.jpg")))
+        self.assertTrue(publisher.is_photo_path(Path("x.PNG")))
+        self.assertFalse(publisher.is_photo_path(Path("x.mp4")))
+        self.assertFalse(publisher.is_photo_path(Path("x.webm")))
+
+
 class _JsonResp:
     def __init__(self, payload):
         self._body = json.dumps(payload).encode()

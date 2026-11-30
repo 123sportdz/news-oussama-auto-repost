@@ -84,12 +84,16 @@ def stats_url(result) -> str | None:
         return None
     if result.get("url"):
         return result["url"]
-    vid = result.get("video_id")
-    if vid:
-        return f"https://www.facebook.com/reel/{vid}"
     # a bare post id is only a reel when the result says so (or says
     # nothing) — a photo post id guessed as a reel URL never resolves
     media = (result.get("media_type") or result.get("type") or "video")
+    if str(media).lower() == "photo":
+        vid = result.get("id") or result.get("post_id")
+        if vid:
+            return f"https://www.facebook.com/photo/?fbid={vid}"
+    vid = result.get("video_id")
+    if vid:
+        return f"https://www.facebook.com/reel/{vid}"
     if str(media).lower() in ("video", "reel"):
         vid = result.get("id") or result.get("post_id")
         if vid:

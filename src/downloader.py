@@ -32,9 +32,13 @@ def _ytdlp() -> str:
 
 
 def post_id_from_url(url: str) -> str | None:
-    """The numeric id embedded in a Facebook post/reel URL, if any."""
-    match = re.search(r"/(?:reel/|watch/\?v=|videos/|video\.php\?v=)(\d{6,})",
-                      url)
+    """The numeric id embedded in a Facebook post/reel/photo URL, if any."""
+    match = re.search(
+        r"/(?:reel/|watch/\?v=|videos/|video\.php\?v=|photo/\?fbid="
+        r"|photo\.php\?fbid=)(\d{6,})", url)
+    if match:
+        return match.group(1)
+    match = re.search(r"/photos/a\.\d+/(\d{6,})", url)
     return match.group(1) if match else None
 
 

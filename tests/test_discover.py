@@ -63,6 +63,20 @@ class ExtractUrlsTest(unittest.TestCase):
             "https://www.facebook.com/watch/?v=123456789012345",
         ])
 
+    def test_photo_links(self):
+        html = """
+        <a href="/photo/?fbid=123456789012345">p1</a>
+        <a href="/photo.php?fbid=123456789012346">p2</a>
+        <a href="/GoalAlgeria/photos/a.123456789012347/123456789012348/">p3</a>
+        <a href="/photo/?fbid=123456789012345">dup</a>
+        <a href="/photo/999/">not a photo post</a>
+        """
+        self.assertEqual(extract_post_urls(html), [
+            "https://www.facebook.com/photo/?fbid=123456789012345",
+            "https://www.facebook.com/photo/?fbid=123456789012346",
+            "https://www.facebook.com/photo/?fbid=123456789012348",
+        ])
+
     def test_empty_html(self):
         self.assertEqual(extract_post_urls(""), [])
         self.assertEqual(extract_post_urls(None), [])
@@ -71,6 +85,14 @@ class ExtractUrlsTest(unittest.TestCase):
         self.assertEqual(
             _post_id_from_url("https://www.facebook.com/reel/123456"),
             "123456")
+        self.assertEqual(
+            _post_id_from_url(
+                "https://www.facebook.com/photo/?fbid=123456789"),
+            "123456789")
+        self.assertEqual(
+            _post_id_from_url(
+                "https://www.facebook.com/GoalAlgeria/photos/a.111/222333444"),
+            "222333444")
 
 
 class DiagnosticsTest(unittest.TestCase):

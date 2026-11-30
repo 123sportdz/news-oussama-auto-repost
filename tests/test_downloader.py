@@ -70,5 +70,47 @@ class VideoInfoTest(unittest.TestCase):
         self.assertEqual(info["owner"], "Goal algeria")
 
 
+class PostIdFromUrlTest(unittest.TestCase):
+    def test_photo_urls(self):
+        self.assertEqual(
+            downloader.post_id_from_url(
+                "https://www.facebook.com/photo/?fbid=123456789"),
+            "123456789")
+        self.assertEqual(
+            downloader.post_id_from_url(
+                "https://www.facebook.com/photo.php?fbid=123456789"),
+            "123456789")
+        self.assertEqual(
+            downloader.post_id_from_url(
+                "https://www.facebook.com/GoalAlgeria/photos/a.111/222333444"),
+            "222333444")
+
+    def test_video_urls_unchanged(self):
+        self.assertEqual(
+            downloader.post_id_from_url(
+                "https://www.facebook.com/reel/2187826579280394"),
+            "2187826579280394")
+        self.assertIsNone(
+            downloader.post_id_from_url("https://www.facebook.com/"))
+
+
+class PhotoInfoTest(unittest.TestCase):
+    def test_photo_media_type_from_ytdlp_ext(self):
+        fake = {
+            "id": "123456789", "title": "صورة الملعب",
+            "description": "صورة من الملعب", "uploader": "Goal algeria",
+            "upload_date": "20261120", "ext": "jpg",
+        }
+        completed = subprocess.CompletedProcess(
+            args=["yt-dlp"], returncode=0,
+            stdout=json.dumps(fake), stderr="")
+        with mock.patch.object(downloader.subprocess, "run",
+                               return_value=completed):
+            info = downloader.video_info(
+                "https://www.facebook.com/photo/?fbid=123456789")
+        self.assertEqual(info["media_type"], "photo")
+        self.assertEqual(info["caption"], "صورة من الملعب")
+
+
 if __name__ == "__main__":
     unittest.main()

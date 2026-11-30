@@ -180,6 +180,43 @@ def publish_page_graph(page_id: str, text: str, video_path: Path | str,
         timeout=300)
 
 
+PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+_PHOTO_CONTENT_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+def is_photo_path(path: Path | str) -> bool:
+    """True when the file is a photo (not a video) by its suffix."""
+    return Path(path).suffix.lower() in PHOTO_SUFFIXES
+
+
+def publish_page_photo(page_id: str, text: str, photo_path: Path | str,
+                       token: str,
+                       graph_version: str = "v21.0") -> dict:
+    """Publish a photo to a Page via the Graph API (/{page-id}/photos).
+
+    The photo is the watermarked file (see editor.watermark_photo).
+    Returns the Graph response (contains the photo/post id).
+    """
+    photo_path = Path(photo_path)
+    url = f"https://graph.facebook.com/{graph_version}/{page_id}/photos"
+    content_type = _PHOTO_CONTENT_TYPES.get(
+        photo_path.suffix.lower(), "image/jpeg")
+    body = _multipart_body(
+        [("access_token", token), ("message", text)],
+        file_field="source", filename=photo_path.name,
+        file_bytes=photo_path.read_bytes(),
+        file_content_type=content_type)
+    return _post_graph(
+        url, body,
+        {"Content-Type": f"multipart/form-data; boundary={_BOUNDARY}"},
+        timeout=180)
+
+
 def publish_page_graph_resumable(page_id: str, text: str,
                                  video_path: Path | str, token: str,
                                  graph_version: str = "v21.0",
@@ -313,5 +350,7 @@ def publish(destination: dict, text: str, video_path: Path | str,
             "publish once via the browser, then post read returns owner_id")
     page_token = token_for_destination(destination, token)
     if page_token:
+        if is_photo_path(video_path):
+            return publish_page_photo(page_id, text, video_path, page_token)
         return publish_page_graph(page_id, text, video_path, page_token)
     return publish_page_cli(page_id, text, video_path)
