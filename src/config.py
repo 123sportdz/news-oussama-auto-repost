@@ -25,7 +25,7 @@ DEFAULTS = {
                     "hashtags": []},
         "editor": {"crop_to_9x16": False, "max_duration_seconds": 0,
                    "loudnorm": False},
-        "publish": {"mode": "draft"},
+        "publish": {"mode": "draft", "auto_best_time": False},
     }
 }
 
@@ -126,6 +126,9 @@ def validate_config(cfg: dict) -> list[str]:
             if len(parts) != 2 or not all(
                     len(p) == 5 and p[2] == ":" for p in parts):
                 problems.append(f"publish window {w!r} is not HH:MM-HH:MM")
+    auto_best = settings.get("publish", {}).get("auto_best_time")
+    if auto_best is not None and not isinstance(auto_best, bool):
+        problems.append("publish.auto_best_time must be true or false")
     return problems
 
 

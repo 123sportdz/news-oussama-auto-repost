@@ -214,6 +214,39 @@ def next_window_start(windows: list[str] | None,
     return f"{first // 60:02d}:{first % 60:02d}"
 
 
+def effective_publish_windows(cfg: dict,
+                              now: datetime | None = None) -> list[str]:
+    """Publish windows in force now.
+
+    When settings.publish.auto_best_time is on and
+    state/best_time.json holds fresh (<= 7 days) windows from the
+    Pages' own audience data, those win — the audience beats a
+    hand-written guess. Otherwise the configured windows. A missing
+    or stale best-time file falls back silently to the configured
+    windows, so publishing never blocks on insights.
+    """
+    publish = cfg.get("settings", {}).get("publish", {}) or {}
+    configured = publish.get("windows") or []
+    if not publish.get("auto_best_time"):
+        return configured
+    try:
+        from src.stats import BEST_TIME_MAX_AGE_DAYS, load_best_time
+        best = load_best_time()
+    except Exception:  # noqa: BLE001 — insights must never block publishing
+        return configured
+    now = now or datetime.now()
+    windows: list[str] = []
+    for entry in best.values():
+        refreshed = entry.get("refreshed_at") or ""
+        try:
+            age = (now - datetime.fromisoformat(refreshed)).days
+        except ValueError:
+            continue
+        if age <= BEST_TIME_MAX_AGE_DAYS:
+            windows.extend(entry.get("windows") or [])
+    return sorted(set(windows)) or configured
+
+
 def refresh_ready(cfg: dict) -> dict:
     """Recompute publish commands for ready posts from the CURRENT config,
     so a page_id filled in later unblocks them without reprocessing."""
@@ -528,7 +561,7 @@ def publish_ready(cfg: dict, token: str = "") -> None:
     another. ``token`` here is only that shared fallback.
     """
     ready = state_mod.load_json(READY, {})
-    windows = cfg.get("settings", {}).get("publish", {}).get("windows") or []
+    windows = effective_publish_windows(cfg)
     if not in_publish_window(windows):
         print(f"  ⏸ outside publish window; next window starts "
               f"{next_window_start(windows)}")

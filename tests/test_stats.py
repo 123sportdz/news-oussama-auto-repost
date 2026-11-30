@@ -135,5 +135,76 @@ class GraphStatsTest(unittest.TestCase):
         self.assertEqual(eng, {"likes": 42, "comments": 7})
 
 
+class BestTimeTest(unittest.TestCase):
+    """Best time to post from page_fans_online insights."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self._orig_best = stats.BEST_TIME
+        self._orig_base = config_mod.BASE
+        stats.BEST_TIME = base / "state" / "best_time.json"
+        config_mod.BASE = base
+        self._orig_env = os.environ.get("FB_PAGE_ACCESS_TOKEN_111")
+        os.environ["FB_PAGE_ACCESS_TOKEN_111"] = "FAKE-PAGE-TOKEN"
+        config_mod._DOTENV_LOADED = True
+        self.cfg = {"destinations": [
+            {"name": "NewsDz9", "page_id": "111"},
+            {"name": "Oussama — profile", "kind": "profile"},
+        ]}
+
+    def tearDown(self):
+        stats.BEST_TIME = self._orig_best
+        config_mod.BASE = self._orig_base
+        if self._orig_env is None:
+            os.environ.pop("FB_PAGE_ACCESS_TOKEN_111", None)
+        else:
+            os.environ["FB_PAGE_ACCESS_TOKEN_111"] = self._orig_env
+        config_mod._DOTENV_LOADED = False
+        self.tmp.cleanup()
+
+    def _urlopen(self, req, timeout=None):
+        return FakeResponse({"data": [{
+            "name": "page_fans_online", "period": "day",
+            "values": [
+                {"value": {"19": 1000, "20": 800, "3": 50},
+                 "end_time": "2026-11-29T00:00:00+0000"},
+                {"value": {"19": 1200, "20": 900, "3": 60},
+                 "end_time": "2026-11-30T00:00:00+0000"},
+            ]}]})
+
+    def test_read_fans_online_averages_days(self):
+        fans = stats.read_fans_online("111", "TOKEN",
+                                      urlopen=self._urlopen)
+        self.assertEqual(fans, {3: 55.0, 19: 1100.0, 20: 850.0})
+
+    def test_best_publish_hours(self):
+        self.assertEqual(
+            stats.best_publish_hours({3: 55.0, 19: 1100.0, 20: 850.0}),
+            [3, 19, 20])
+        self.assertEqual(stats.best_publish_hours({}, top_n=3), [])
+
+    def test_best_publish_windows(self):
+        self.assertEqual(
+            stats.best_publish_windows({19: 1100.0, 20: 850.0, 3: 55.0}),
+            ["03:00-05:00", "19:00-21:00", "20:00-22:00"])
+
+    def test_refresh_best_time_saves_and_skips_profile(self):
+        out = stats.refresh_best_time(self.cfg, urlopen=self._urlopen)
+        self.assertIn("111", out)
+        self.assertEqual(out["111"]["hours"], [3, 19, 20])
+        self.assertEqual(out["111"]["windows"],
+                         ["03:00-05:00", "19:00-21:00", "20:00-22:00"])
+        self.assertEqual(len(out), 1)  # profile skipped
+        self.assertEqual(stats.load_best_time(), out)
+
+    def test_read_failure_returns_empty(self):
+        def failing(req, timeout=None):
+            raise OSError("down")
+
+        self.assertEqual(
+            stats.read_fans_online("111", "TOKEN", urlopen=failing), {})
+
+
 if __name__ == "__main__":
     unittest.main()

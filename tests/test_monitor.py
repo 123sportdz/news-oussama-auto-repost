@@ -193,5 +193,35 @@ class PublishFailureTrackingTest(unittest.TestCase):
         self.assertNotIn(FIXTURE_PID, load_publish_failures())
 
 
+class EffectiveWindowsTest(unittest.TestCase):
+    def test_auto_off_uses_configured_windows(self):
+        cfg = {"settings": {"publish": {"windows": ["18:00-23:00"],
+                                        "auto_best_time": False}}}
+        self.assertEqual(
+            monitor.effective_publish_windows(cfg), ["18:00-23:00"])
+
+    def test_auto_on_fresh_best_time_wins(self):
+        cfg = {"settings": {"publish": {"windows": ["18:00-23:00"],
+                                        "auto_best_time": True}}}
+        fresh = {"111": {"name": "NewsDz9", "hours": [19],
+                         "windows": ["19:00-21:00"],
+                         "refreshed_at": "2026-11-30T10:00:00"}}
+        with mock.patch("src.stats.load_best_time", return_value=fresh):
+            got = monitor.effective_publish_windows(
+                cfg, now=datetime(2026, 11, 30, 12, 0))
+        self.assertEqual(got, ["19:00-21:00"])
+
+    def test_auto_on_stale_best_time_falls_back(self):
+        cfg = {"settings": {"publish": {"windows": ["18:00-23:00"],
+                                        "auto_best_time": True}}}
+        stale = {"111": {"name": "NewsDz9", "hours": [19],
+                         "windows": ["19:00-21:00"],
+                         "refreshed_at": "2026-11-01T10:00:00"}}
+        with mock.patch("src.stats.load_best_time", return_value=stale):
+            got = monitor.effective_publish_windows(
+                cfg, now=datetime(2026, 11, 30, 12, 0))
+        self.assertEqual(got, ["18:00-23:00"])
+
+
 if __name__ == "__main__":
     unittest.main()

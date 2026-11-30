@@ -44,7 +44,8 @@ from src import state as state_mod  # noqa: E402
 from src.diagnostics import DIAGNOSTICS, run_and_save  # noqa: E402
 from src.discover import discover_all  # noqa: E402
 from src.monitor import (DL, QUEUE, READY, RunLock, _parse_window,  # noqa: E402
-                         clear_publish_failure, in_publish_window,
+                         clear_publish_failure,
+                         effective_publish_windows, in_publish_window,
                          load_publish_failures, next_window_start,
                          process_queue, process_url, publish_commands,
                          record_publish_failure, refresh_ready)
@@ -279,7 +280,7 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
     instead of published now (the publish-window check does not apply
     — the post goes live at the chosen time, not now).
     """
-    windows = cfg.get("settings", {}).get("publish", {}).get("windows") or []
+    windows = effective_publish_windows(cfg)
     if scheduled_at is None and not in_publish_window(windows):
         return False, (f"⏸ خارج أوقات النشر — النافذة القادمة "
                        f"{next_window_start(windows)}")
@@ -429,6 +430,24 @@ def _refresh_stats_job() -> None:
         set_status(f"📊 تم تحديث الإحصائيات لـ {count} منشور منشور")
     except Exception as exc:  # noqa: BLE001 — surfaced in the banner
         set_status(f"❌ خطأ أثناء تحديث الإحصائيات: {exc}", False)
+
+
+def _best_time_job() -> None:
+    try:
+        from src.stats import refresh_best_time
+        cfg = load_config()
+        best = refresh_best_time(cfg)
+        if not best:
+            set_status("🕐 أفضل وقت: ما قدرتش نقرا بيانات الجمهور — "
+                       "تحقق من التوكنات", False)
+            return
+        parts = [f"{v.get('name')}: {', '.join(v.get('windows') or [])}"
+                 for v in best.values()]
+        set_status("🕐 أفضل أوقات النشر (من بيانات الجمهور): "
+                   + " • ".join(parts)
+                   + " — اضغط «طبّق الأوقات المقترحة» باش يعتمدها النشر")
+    except Exception as exc:  # noqa: BLE001 — surfaced in the banner
+        set_status(f"❌ خطأ أثناء حساب أفضل وقت: {exc}", False)
 
 
 def _discover_job() -> None:
@@ -776,6 +795,28 @@ class Handler(BaseHTTPRequestHandler):
             set_status("⏳ جارٍ تحديث الإحصائيات …")
             _run_in_background(_refresh_stats_job)
             return self._redirect_home()
+        elif path == "/best-time":
+            set_status("⏳ جارٍ حساب أفضل وقت للنشر …")
+            _run_in_background(_best_time_job)
+            return self._redirect_home()
+        elif path == "/apply-best-time":
+            from src.stats import load_best_time
+            best = load_best_time()
+            windows = sorted({w for v in best.values()
+                              for w in (v.get("windows") or [])})
+            if not windows:
+                set_status("🕐 ما كاين حتى اقتراح بعد — اضغط "
+                           "«حساب أفضل وقت» أولا", False)
+            else:
+                pub = cfg.setdefault("settings", {}).setdefault(
+                    "publish", {})
+                pub["windows"] = windows
+                pub["auto_best_time"] = True
+                set_status("🕐 تم اعتماد أوقات النشر المقترحة: "
+                           + ", ".join(windows)
+                           + " — وتفعّل التحديث التلقائي")
+            save_config(cfg)
+            return self._redirect_home()
         elif path == "/cleanup":
             set_status("⏳ جارٍ تنظيف الملفات القديمة …")
             _run_in_background(_cleanup_job)
@@ -859,6 +900,8 @@ class Handler(BaseHTTPRequestHandler):
             windows = [w.strip() for w in get("windows").split(",")
                        if w.strip() and _parse_window(w.strip())]
             settings.setdefault("publish", {})["windows"] = windows
+            settings.setdefault("publish", {})["auto_best_time"] = \
+                "auto_best_time" in form
             set_status("⚙️ تم حفظ الإعدادات")
         else:
             return self._send("<h1>404</h1>", status=404)
@@ -1044,6 +1087,7 @@ def home_page() -> str:
 <option value="draft"{" selected" if pub.get('mode') == 'draft' else ''}>مسودة (مراجعة أولا)</option>
 </select> |
 أوقات النشر <input name="windows" value="{esc(', '.join(pub.get('windows') or []))}" size="20" placeholder="18:00-23:00">
+<label><input type="checkbox" name="auto_best_time" value="1"{' checked' if pub.get('auto_best_time') else ''}> أفضل وقت تلقائي (من بيانات الجمهور)</label>
 <button>⚙️ حفظ الإعدادات</button>
 </form>"""
 
@@ -1086,6 +1130,30 @@ def home_page() -> str:
 <div class="stat"><div class="num">{len(ready)}</div><div class="lbl">جاهز للنشر</div></div>
 <div class="stat"><div class="num">{len(published)}</div><div class="lbl">منشور</div></div>
 <div class="stat"><div class="num">{len(seen)}</div><div class="lbl">معالَج</div></div>
+</div>"""
+    from src.stats import load_best_time
+    best = load_best_time()
+    best_rows = []
+    for pid, v in best.items():
+        best_rows.append([
+            esc(v.get("name") or pid),
+            esc(", ".join(f"{h:02d}:00" for h in (v.get("hours") or []))),
+            esc(", ".join(v.get("windows") or [])),
+            esc(v.get("refreshed_at") or ""),
+        ])
+    best_html = (table(best_rows, ["الصفحة", "أفضل الساعات",
+                                   "النوافذ المقترحة", "آخر حساب"])
+                 if best_rows else
+                 "<p style='color:var(--muted)'>ما تحسبش بعد — اضغط "
+                 "«حساب أفضل وقت».</p>")
+    auto_best = (settings.get("publish", {}) or {}).get("auto_best_time")
+    best_card = f"""
+<div class="card">
+<h2>🕐 أفضل وقت للنشر</h2>
+<p style="color:var(--muted);font-size:13px">من بيانات الجمهور (المتابعين المتصلين كل ساعة، آخر 28 يوم) — {'✅ التحديث التلقائي مفعّل: النشر يستعمل هاد النوافذ بدل المكتوبة يدويا' if auto_best else '⏸ التحديث التلقائي معطّل: النشر يستعمل النوافذ المكتوبة في الإعدادات'}</p>
+{best_html}
+<form method="post" action="/best-time"><button>🔄 حساب أفضل وقت</button></form>
+<form method="post" action="/apply-best-time"><button class="primary">✅ طبّق الأوقات المقترحة</button></form>
 </div>"""
     ready_html = ('<div class="post-grid">' + "".join(ready_cards) + '</div>'
                   if ready_cards else
@@ -1135,6 +1203,8 @@ def home_page() -> str:
 <h2>⚙️ الإعدادات</h2>
 {settings_form}
 </div>
+
+{best_card}
 
 <div class="card">
 <h2>🩺 فحص النظام</h2>
