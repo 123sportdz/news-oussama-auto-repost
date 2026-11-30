@@ -31,20 +31,29 @@ import re
 import sys
 import threading
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BASE))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from src.paths import project_name, project_root  # noqa: E402
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py). sys.path above
+# stays the repo root — the code lives there, not in the project.
+BASE = project_root()
 
 from src import tokens as tokens_mod  # noqa: E402
-from src.caption import build_caption  # noqa: E402
+from src.caption import build_caption, caption_for_destination  # noqa: E402
 from src.config import env, load_config, save_config  # noqa: E402
 from src import state as state_mod  # noqa: E402
 from src.diagnostics import DIAGNOSTICS, run_and_save  # noqa: E402
 from src.discover import discover_all  # noqa: E402
 from src.monitor import (DL, QUEUE, READY, RunLock, _parse_window,  # noqa: E402
-                         clear_publish_failure, in_publish_window,
+                         clear_publish_failure,
+                         effective_publish_windows, in_publish_window,
                          load_publish_failures, next_window_start,
                          process_queue, process_url, publish_commands,
                          record_publish_failure, refresh_ready)
@@ -218,6 +227,18 @@ def tokens_page(message: str = "", ok: bool = True) -> str:
 </form>
 {remove_btn}
 </div>""")
+    user_token = env("FB_USER_ACCESS_TOKEN")
+    refresh_card = f"""
+<div class="card">
+<h2>🔄 تجديد التوكنات بزر واحد</h2>
+<p style="color:var(--muted);font-size:13px">الصق الـ User Token الطويل الأمد (60 يوم) مرة وحدة — من بعدها زر التجديد يجيب توكن جديد لكل صفحة بلا متصفح. الـ User Token يموت بعد 60 يوم: كي يموت، الصق واحد جديد من Graph API Explorer.</p>
+<p>{f"المحفوظ: <code>{esc(tokens_mod.mask_token(user_token))}</code>" if user_token else "⭕ ما كاين حتى User Token محفوظ"}</p>
+<form method="post" action="/tokens-user">
+<input type="password" name="user_token" placeholder="الصق الـ User Token الطويل الأمد" style="width:70%" autocomplete="off">
+<button class="primary">💾 حفظ الـ User Token</button>
+</form>
+<form method="post" action="/tokens-refresh"><button class="primary">🔄 جدّد توكنات الصفحات</button></form>
+</div>"""
     return f"""<!DOCTYPE html><html lang="ar"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NEWS OUSSAMA — توكنات الصفحات</title><style>{CSS}</style></head><body>
@@ -233,6 +254,7 @@ def tokens_page(message: str = "", ok: bool = True) -> str:
 <p>الطريقة الكاملة في <a href="https://github.com/123sportdz/news-oussama-auto-repost/blob/main/docs/get-page-tokens.md">docs/get-page-tokens.md</a> — باختصار: من تطبيق NEWS OUSSAMA (App ID 4770375176523569) جيب User Token من Graph API Explorer، بدّلو لطويل الأمد، وجيب توكن كل صفحة من <code>/me/accounts</code> (NewsDz9) أو من عقدة الصفحة مباشرة (الجزائر سبعة). الصق كل توكن في خانته هنا — يتحقق منو (نوع PAGE، صلاحية <code>pages_manage_posts</code>، والـ id يطابق الصفحة) ويتحفظ وحدو في ملف <code>.env</code> المحلي.</p>
 <p style="color:var(--muted);font-size:13px">التوكن ما يتبعتش لأي جهة غير graph.facebook.com للتحقق، وما يبانش كامل أبدا — غير أول 4 وآخر 4 حروف. <code>.env</code> ما يدخلش في Git.</p>
 </div>
+{refresh_card}
 {"".join(cards)}
 <p style="color:var(--muted)">البروفايل ينشر عبر facebook-cli — ما يحتاجش توكن.</p>
 <footer>NEWS OUSSAMA • إعادة النشر التلقائية</footer>
@@ -266,7 +288,8 @@ def get_status() -> dict:
 # ------------------------------------------------------- background jobs ---
 
 def _publish_one(cfg: dict, pid: str, dest_name: str,
-                 token: str = "") -> tuple[bool, str]:
+                 token: str = "", scheduled_at: int | None = None,
+                 ) -> tuple[bool, str]:
     """Publish one ready post to one destination. Returns (ok, message).
 
     The token is resolved PER DESTINATION via
@@ -274,9 +297,12 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
     FB_PAGE_ACCESS_TOKEN_<page_id> or the env var in the destination's
     token_env first, the shared FB_PAGE_ACCESS_TOKEN only as a
     fallback). A token for NewsDz9 must never be sent for aljazaer07.
+    With ``scheduled_at`` the post is scheduled for that Unix time
+    instead of published now (the publish-window check does not apply
+    — the post goes live at the chosen time, not now).
     """
-    windows = cfg.get("settings", {}).get("publish", {}).get("windows") or []
-    if not in_publish_window(windows):
+    windows = effective_publish_windows(cfg)
+    if scheduled_at is None and not in_publish_window(windows):
         return False, (f"⏸ خارج أوقات النشر — النافذة القادمة "
                        f"{next_window_start(windows)}")
     ready = state_mod.load_json(READY, {})
@@ -293,13 +319,8 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
         return False, f"المنشور منشور من قبل على {dest_name}"
     page_token = token_for_destination(
         dest, token or env("FB_PAGE_ACCESS_TOKEN"))
-    settings = cfg.get("settings", {})
-    cap = settings.get("caption", {})
     try:
-        text = build_caption(rec.get("caption", ""),
-                             cap.get("template", "{caption}"),
-                             int(cap.get("max_chars", 1024)),
-                             cap.get("hashtags") or [])
+        text = caption_for_destination(cfg, dest, rec.get("caption", ""))
     except (ValueError, TypeError) as exc:
         return False, f"❌ إعداد التسمية غير صالح: {exc}"
     # The check-publish-mark sequence runs under the lock: two clicks
@@ -313,7 +334,8 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
         # an abandoned flag) do not block an explicit click.
         clear_publish_failure(str(pid), dest_name)
         try:
-            result = publish(dest, text, rec["watermarked"], page_token)
+            result = publish(dest, text, rec["watermarked"], page_token,
+                             scheduled_at=scheduled_at)
         except ConsentMissingError as exc:
             record_publish_failure(str(pid), dest_name, exc,
                                    permanent=False)
@@ -330,7 +352,14 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
         except (KeyError, FileNotFoundError) as exc:
             return False, f"❌ {dest_name}: {exc}"
         clear_publish_failure(str(pid), dest_name)
+        if scheduled_at is not None and isinstance(result, dict):
+            result = {**result, "scheduled_at": int(scheduled_at)}
         state_mod.mark_published(str(pid), dest_name, result)
+    if scheduled_at is not None:
+        from datetime import datetime
+        when = datetime.fromtimestamp(int(scheduled_at)).strftime(
+            "%Y-%m-%d %H:%M")
+        return True, f"🕐 تمت جدولة النشر على {dest_name} لـ {when}: {result}"
     return True, f"✅ نُشر على {dest_name}: {result}"
 
 
@@ -354,6 +383,30 @@ def _publish_job(pid: str, dest_name: str | None) -> None:
         set_status(" | ".join(messages) or "لا توجد وجهات مفعّلة", all_ok)
     except Exception as exc:  # noqa: BLE001 — the banner must never stay on "publishing…"
         set_status(f"❌ خطأ أثناء النشر: {exc}", False)
+
+
+def _schedule_job(pid: str, dest_name: str, scheduled_at: int) -> None:
+    try:
+        cfg = load_config()
+        ok, msg = _publish_one(cfg, pid, dest_name,
+                               scheduled_at=scheduled_at)
+        set_status(msg, ok)
+    except Exception as exc:  # noqa: BLE001 — the banner must never stay on "scheduling…"
+        set_status(f"❌ خطأ أثناء الجدولة: {exc}", False)
+
+
+def _retry_failed_job(pid: str, dest_name: str) -> None:
+    """One-click retry of a failed publish.
+
+    _publish_one already clears the failure record and starts fresh,
+    so a manual retry is never blocked by the automatic give-up cap.
+    """
+    try:
+        cfg = load_config()
+        ok, msg = _publish_one(cfg, pid, dest_name)
+        set_status(msg, ok)
+    except Exception as exc:  # noqa: BLE001 — the banner must never stay on "retrying…"
+        set_status(f"❌ خطأ أثناء إعادة المحاولة: {exc}", False)
 
 
 def _process_queue_job() -> None:
@@ -412,6 +465,44 @@ def _refresh_stats_job() -> None:
         set_status(f"📊 تم تحديث الإحصائيات لـ {count} منشور منشور")
     except Exception as exc:  # noqa: BLE001 — surfaced in the banner
         set_status(f"❌ خطأ أثناء تحديث الإحصائيات: {exc}", False)
+
+
+def _best_time_job() -> None:
+    try:
+        from src.stats import refresh_best_time
+        cfg = load_config()
+        best = refresh_best_time(cfg)
+        if not best:
+            set_status("🕐 أفضل وقت: ما قدرتش نقرا بيانات الجمهور — "
+                       "تحقق من التوكنات", False)
+            return
+        parts = [f"{v.get('name')}: {', '.join(v.get('windows') or [])}"
+                 for v in best.values()]
+        set_status("🕐 أفضل أوقات النشر (من بيانات الجمهور): "
+                   + " • ".join(parts)
+                   + " — اضغط «طبّق الأوقات المقترحة» باش يعتمدها النشر")
+    except Exception as exc:  # noqa: BLE001 — surfaced in the banner
+        set_status(f"❌ خطأ أثناء حساب أفضل وقت: {exc}", False)
+
+
+def _refresh_tokens_job() -> None:
+    try:
+        cfg = load_config()
+        rows = tokens_mod.refresh_page_tokens(cfg)
+        ok_rows = [r for r in rows if r["status"] == "ok"]
+        bad = [f"{r['name']}: {r['error']}" for r in rows
+               if r["status"] != "ok"]
+        if rows and not bad:
+            set_status(f"🔄 تم تجديد توكنات {len(ok_rows)} صفحة ✅ — "
+                       f"النشر التلقائي جاهز")
+        elif ok_rows:
+            set_status("🔄 تجديد التوكنات (جزئي): " + " | ".join(bad), False)
+        elif rows:
+            set_status("🔄 تجديد التوكنات فشل: " + " | ".join(bad), False)
+        else:
+            set_status("🔄 ما كاين حتى صفحة تحتاج توكن", False)
+    except Exception as exc:  # noqa: BLE001 — surfaced in the banner
+        set_status(f"❌ خطأ أثناء تجديد التوكنات: {exc}", False)
 
 
 def _discover_job() -> None:
@@ -591,7 +682,7 @@ class Handler(BaseHTTPRequestHandler):
                 "last_action": get_status(),
             }), "application/json; charset=utf-8")
         if self.path == "/logo":
-            logo = BASE / "assets" / "watermark-320.png"
+            logo = REPO_ROOT / "assets" / "watermark-320.png"
             if logo.is_file():
                 return self._send_file(logo)
             return self._send("<h1>404</h1>", status=404)
@@ -638,9 +729,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/add-destination":
             url = get("url").strip()
             if url:
-                cfg.setdefault("destinations", []).append({
-                    "url": url, "name": get("name").strip() or url,
-                    "page_id": get("page_id") or "", "enabled": True})
+                dest = {"url": url, "name": get("name").strip() or url,
+                        "page_id": get("page_id") or "", "enabled": True}
+                if get("kind").strip():
+                    dest["kind"] = get("kind").strip()
+                if get("account_id").strip():
+                    dest["account_id"] = get("account_id").strip()
+                cfg.setdefault("destinations", []).append(dest)
             else:
                 set_status("رابط الوجهة فارغ", False)
         elif path == "/toggle-source":
@@ -670,6 +765,20 @@ class Handler(BaseHTTPRequestHandler):
             if i is None:
                 return self._send("<h1>400 — وجهة غير صالحة</h1>", status=400)
             cfg["destinations"][i]["page_id"] = get("page_id")
+        elif path == "/set-dest-caption":
+            i = idx(cfg.get("destinations", []))
+            if i is None:
+                return self._send("<h1>400 — وجهة غير صالحة</h1>", status=400)
+            dst = cfg["destinations"][i]
+            template = get("caption_template").strip()
+            if template:
+                dst["caption_template"] = template
+            elif "caption_template" in form:
+                dst.pop("caption_template", None)
+            if "hashtags" in form:
+                dst["hashtags"] = [t.strip() for t in
+                                   get("hashtags").split(",") if t.strip()]
+            set_status(f"✏️ تم حفظ تسمية الوجهة {dst.get('name', '')}")
         elif path == "/queue":
             url = get("url").strip()
             QUEUE.parent.mkdir(parents=True, exist_ok=True)
@@ -700,9 +809,34 @@ class Handler(BaseHTTPRequestHandler):
             set_status(f"⏳ جارٍ النشر إلى {get('destination')} …")
             _run_in_background(_publish_job, get("pid"), get("destination"))
             return self._redirect_home()
+        elif path == "/schedule":
+            from src.publisher import (parse_schedule_time,
+                                       validate_scheduled_at)
+            ts = parse_schedule_time(get("when"))
+            problem = (validate_scheduled_at(ts) if ts is not None
+                       else "وقت الجدولة غير صالح — اختر التاريخ والوقت")
+            if problem:
+                set_status(f"❌ الجدولة: {problem}", False)
+            else:
+                set_status(f"⏳ جارٍ جدولة النشر إلى "
+                           f"{get('destination')} …")
+                _run_in_background(_schedule_job, get("pid"),
+                                   get("destination"), ts)
+            return self._redirect_home()
         elif path == "/publish-all":
             set_status("⏳ جارٍ النشر إلى كل الوجهات …")
             _run_in_background(_publish_job, get("pid"), None)
+            return self._redirect_home()
+        elif path == "/retry-failed":
+            set_status(f"⏳ جارٍ إعادة محاولة النشر إلى "
+                       f"{get('destination')} …")
+            _run_in_background(_retry_failed_job, get("pid"),
+                               get("destination"))
+            return self._redirect_home()
+        elif path == "/clear-failed":
+            clear_publish_failure(get("pid"), get("destination"))
+            set_status(f"🗑 حُذف سجل فشل النشر إلى {get('destination')} "
+                       f"للمنشور {get('pid')}")
             return self._redirect_home()
         elif path == "/delete-ready":
             pid = get("pid")
@@ -731,6 +865,28 @@ class Handler(BaseHTTPRequestHandler):
             set_status("⏳ جارٍ تحديث الإحصائيات …")
             _run_in_background(_refresh_stats_job)
             return self._redirect_home()
+        elif path == "/best-time":
+            set_status("⏳ جارٍ حساب أفضل وقت للنشر …")
+            _run_in_background(_best_time_job)
+            return self._redirect_home()
+        elif path == "/apply-best-time":
+            from src.stats import load_best_time
+            best = load_best_time()
+            windows = sorted({w for v in best.values()
+                              for w in (v.get("windows") or [])})
+            if not windows:
+                set_status("🕐 ما كاين حتى اقتراح بعد — اضغط "
+                           "«حساب أفضل وقت» أولا", False)
+            else:
+                pub = cfg.setdefault("settings", {}).setdefault(
+                    "publish", {})
+                pub["windows"] = windows
+                pub["auto_best_time"] = True
+                set_status("🕐 تم اعتماد أوقات النشر المقترحة: "
+                           + ", ".join(windows)
+                           + " — وتفعّل التحديث التلقائي")
+            save_config(cfg)
+            return self._redirect_home()
         elif path == "/cleanup":
             set_status("⏳ جارٍ تنظيف الملفات القديمة …")
             _run_in_background(_cleanup_job)
@@ -746,6 +902,27 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/tokens":
             messages, all_ok = _save_tokens(cfg, form)
             return self._send(tokens_page(" | ".join(messages), all_ok))
+        elif path == "/tokens-user":
+            raw = get("user_token").strip()
+            if not raw:
+                return self._send(tokens_page(
+                    "الصق الـ User Token أولا", False))
+            try:
+                me = tokens_mod._graph_get(
+                    "me", {"fields": "id,name", "access_token": raw},
+                    urllib.request.urlopen)
+                name = (me or {}).get("name") or ""
+            except ValueError as exc:
+                return self._send(tokens_page(
+                    f"❌ الـ User Token غير صالح: {exc} — ما تحفظش", False))
+            tokens_mod.write_env_tokens({"FB_USER_ACCESS_TOKEN": raw})
+            return self._send(tokens_page(
+                f"✅ تم حفظ الـ User Token ({name or 'مستخدم فيسبوك'}) — "
+                f"درك تقدر تجدّد توكنات الصفحات بزر واحد", True))
+        elif path == "/tokens-refresh":
+            set_status("⏳ جارٍ تجديد توكنات الصفحات …")
+            _run_in_background(_refresh_tokens_job)
+            return self._redirect_home()
         elif path == "/tokens-remove":
             page_id = get("page_id").strip()
             if page_id:
@@ -775,6 +952,30 @@ class Handler(BaseHTTPRequestHandler):
             ok = send_telegram("🧪 NEWS OUSSAMA — التنبيهات خدامة ✅")
             set_status("✅ وصلت رسالة الاختبار على Telegram" if ok else
                        "❌ ما وصلتش — تحقق من توكن البوت ومعرّف الشات", ok)
+        elif path == "/whatsapp":
+            # WhatsApp Business secrets live in .env (never in
+            # config.yaml, which is tracked in git) — same pattern as
+            # Telegram and Page tokens.
+            updates = {}
+            if get("phone_number_id").strip():
+                updates["WHATSAPP_PHONE_NUMBER_ID"] = \
+                    get("phone_number_id").strip()
+            if get("access_token").strip():
+                updates["WHATSAPP_ACCESS_TOKEN"] = \
+                    get("access_token").strip()
+            if get("to").strip():
+                updates["WHATSAPP_TO"] = get("to").strip().lstrip("+")
+            if updates:
+                tokens_mod.write_env_tokens(updates)
+                set_status("💬 تم حفظ إعدادات واتساب في .env")
+            else:
+                set_status("الصق معرّف الرقم والتوكن ورقمك أولا", False)
+        elif path == "/whatsapp-test":
+            from src.notify import send_whatsapp
+            ok = send_whatsapp("🧪 NEWS OUSSAMA — التنبيهات خدامة ✅")
+            set_status("✅ وصلت رسالة الاختبار على واتساب" if ok else
+                       "❌ ما وصلتش — تحقق من الإعدادات، وراسل رقم "
+                       "العمل أولا (نافذة 24 ساعة)", ok)
         elif path == "/settings":
             settings = cfg.setdefault("settings", {})
             try:
@@ -814,6 +1015,8 @@ class Handler(BaseHTTPRequestHandler):
             windows = [w.strip() for w in get("windows").split(",")
                        if w.strip() and _parse_window(w.strip())]
             settings.setdefault("publish", {})["windows"] = windows
+            settings.setdefault("publish", {})["auto_best_time"] = \
+                "auto_best_time" in form
             set_status("⚙️ تم حفظ الإعدادات")
         else:
             return self._send("<h1>404</h1>", status=404)
@@ -859,7 +1062,8 @@ def home_page() -> str:
     dst_rows = []
     for i, d in enumerate(cfg.get("destinations", [])):
         dst_rows.append([
-            esc(d.get("name")), esc(d.get("page_id") or "— (ناقص)"),
+            esc(d.get("name")), esc(d.get("page_id") or d.get("account_id")
+                                     or "— (ناقص)"),
             "✅" if d.get("enabled", True) else "❌",
             (row_form("/set-page-id", {"i": i, "page_id": d.get("page_id") or ""},
                       "حفظ page_id")
@@ -868,7 +1072,12 @@ def home_page() -> str:
                f'<button>{"تعطيل" if d.get("enabled", True) else "تفعيل"}</button></form>'
              + f'<form method="post" action="/delete-destination">'
                f'<input type="hidden" name="i" value="{i}">'
-               f'<button>حذف</button></form>'),
+               f'<button>حذف</button></form>'
+             + f'<form method="post" action="/set-dest-caption">'
+               f'<input type="hidden" name="i" value="{i}">'
+               f'<input name="caption_template" value="{esc(d.get("caption_template") or "")}" placeholder="قالب النص (مثلا 🎬 {{caption}})" size="22">'
+               f'<input name="hashtags" value="{esc(", ".join(d.get("hashtags") or []))}" placeholder="هاشتاغات" size="14">'
+               f'<button>✏️ حفظ التسمية</button></form>'),
         ])
 
     queue_urls = ([l.strip() for l in QUEUE.read_text().splitlines()
@@ -919,7 +1128,12 @@ def home_page() -> str:
                     f'<input type="hidden" name="pid" value="{esc(pid)}">'
                     f'<input type="hidden" name="destination" value="{esc(name)}">'
                     f'<button class="publish">🚀 نشر إلى {esc(name)}</button>'
-                    f'</form>')
+                    f'</form>'
+                    f'<form method="post" action="/schedule">'
+                    f'<input type="hidden" name="pid" value="{esc(pid)}">'
+                    f'<input type="hidden" name="destination" value="{esc(name)}">'
+                    f'<input type="datetime-local" name="when" required>'
+                    f'<button>🕐 جدولة</button></form>')
         actions = "".join(dest_parts)
         actions += (f'<form method="post" action="/publish-all">'
                     f'<input type="hidden" name="pid" value="{esc(pid)}">'
@@ -941,6 +1155,42 @@ def home_page() -> str:
 {caption_form}
 <div class="actions">{actions}</div>
 </div>""")
+
+    failed_rows = []
+    for pid, per_dest in failures.items():
+        rec = ready.get(pid) or {}
+        caption = (rec.get("caption") or "")[:80]
+        for dest_name, fail in per_dest.items():
+            attempts = fail.get("attempts", 0)
+            badge = ('⛔ متوقف بعد 3 محاولات' if fail.get("abandoned")
+                     else f'⚠️ فشل — محاولة {attempts}/3')
+            if pid in ready:
+                retry = (f'<form method="post" action="/retry-failed">'
+                         f'<input type="hidden" name="pid" value="{esc(pid)}">'
+                         f'<input type="hidden" name="destination" '
+                         f'value="{esc(dest_name)}">'
+                         f'<button class="primary">🔄 إعادة المحاولة'
+                         f'</button></form>')
+            else:
+                retry = ('<span style="color:var(--muted);font-size:13px">'
+                         'المنشور محذوف من الجاهز — أعد سحبه أولا</span>')
+            failed_rows.append([
+                esc(pid), esc(caption), esc(dest_name), badge,
+                esc(fail.get("error") or ""),
+                retry + (f'<form method="post" action="/clear-failed">'
+                         f'<input type="hidden" name="pid" value="{esc(pid)}">'
+                         f'<input type="hidden" name="destination" '
+                         f'value="{esc(dest_name)}">'
+                         f'<button>🗑 حذف من القائمة</button></form>'),
+            ])
+    failed_card = ""
+    if failed_rows:
+        failed_card = f"""
+<div class="card">
+<h2>⛔ منشورات فاشلة <span class="count">({len(failed_rows)})</span></h2>
+{table(failed_rows, ["المنشور", "النص", "الوجهة", "الحالة", "الخطأ", "إجراءات"])}
+<p style="color:var(--muted);font-size:13px">إعادة المحاولة تبدأ من جديد — ما يحسبش المحاولات القديمة ولا التوقف التلقائي بعد 3 محاولات.</p>
+</div>"""
 
     stats = state_mod.load_json(STATS, {})
     diag = state_mod.load_json(DIAGNOSTICS, {})
@@ -989,11 +1239,14 @@ def home_page() -> str:
 <option value="draft"{" selected" if pub.get('mode') == 'draft' else ''}>مسودة (مراجعة أولا)</option>
 </select> |
 أوقات النشر <input name="windows" value="{esc(', '.join(pub.get('windows') or []))}" size="20" placeholder="18:00-23:00">
+<label><input type="checkbox" name="auto_best_time" value="1"{' checked' if pub.get('auto_best_time') else ''}> أفضل وقت تلقائي (من بيانات الجمهور)</label>
 <button>⚙️ حفظ الإعدادات</button>
 </form>"""
 
     mode = (settings.get("publish", {}) or {}).get("mode", "draft")
     mode_badge = (f'<span class="mode-badge">{"🚀 تلقائي" if mode == "auto" else "📝 مسودة"}</span>')
+    project_label = (f" • المشروع: {esc(project_name())}"
+                     if project_name() else " • المشروع الرئيسي")
     token_rows = []
     for row in tokens_mod.destination_token_status(cfg):
         token_rows.append([
@@ -1025,12 +1278,54 @@ def home_page() -> str:
 </form>
 <form method="post" action="/telegram-test"><button>🧪 ابعث رسالة اختبار</button></form>
 </div>"""
+    wa_id = env("WHATSAPP_PHONE_NUMBER_ID")
+    wa_token = env("WHATSAPP_ACCESS_TOKEN")
+    wa_to = env("WHATSAPP_TO")
+    wa_status = ("✅ مفعّلة" if wa_id and wa_token and wa_to else
+                 "❌ مش مفعّلة — الصق معرّف الرقم والتوكن ورقمك")
+    whatsapp_card = f"""
+<div class="card">
+<h2>💬 تنبيهات واتساب</h2>
+<p>{wa_status}{f" • الرقم <code>{esc(wa_to)}</code>" if wa_to else ""}{f" • التوكن <code>{esc(tokens_mod.mask_token(wa_token))}</code>" if wa_token else ""}</p>
+<p style="color:var(--muted);font-size:13px">نفس تنبيهات Telegram، على واتساب (WhatsApp Business). تحتاج رقم WhatsApp Business (معرّف الرقم + توكن دائم من Meta). ملاحظة صادقة: الرسالة النصية توصل غير إذا راسلت رقم العمل خلال آخر 24 ساعة — خارج هاد المدة ميتا تطلب قالب رسالة.</p>
+<form method="post" action="/whatsapp">
+<input name="phone_number_id" placeholder="معرّف رقم العمل" style="width:30%">
+<input type="password" name="access_token" placeholder="التوكن الدائم" style="width:35%" autocomplete="off">
+<input name="to" placeholder="رقمك (مثلا 213XXXXXXXXX)" style="width:25%">
+<button class="primary">💾 حفظ</button>
+</form>
+<form method="post" action="/whatsapp-test"><button>🧪 ابعث رسالة اختبار</button></form>
+</div>"""
     stats_cards = f"""
 <div class="stats">
 <div class="stat"><div class="num">{len(queue_urls)}</div><div class="lbl">في الطابور</div></div>
 <div class="stat"><div class="num">{len(ready)}</div><div class="lbl">جاهز للنشر</div></div>
 <div class="stat"><div class="num">{len(published)}</div><div class="lbl">منشور</div></div>
 <div class="stat"><div class="num">{len(seen)}</div><div class="lbl">معالَج</div></div>
+</div>"""
+    from src.stats import load_best_time
+    best = load_best_time()
+    best_rows = []
+    for pid, v in best.items():
+        best_rows.append([
+            esc(v.get("name") or pid),
+            esc(", ".join(f"{h:02d}:00" for h in (v.get("hours") or []))),
+            esc(", ".join(v.get("windows") or [])),
+            esc(v.get("refreshed_at") or ""),
+        ])
+    best_html = (table(best_rows, ["الصفحة", "أفضل الساعات",
+                                   "النوافذ المقترحة", "آخر حساب"])
+                 if best_rows else
+                 "<p style='color:var(--muted)'>ما تحسبش بعد — اضغط "
+                 "«حساب أفضل وقت».</p>")
+    auto_best = (settings.get("publish", {}) or {}).get("auto_best_time")
+    best_card = f"""
+<div class="card">
+<h2>🕐 أفضل وقت للنشر</h2>
+<p style="color:var(--muted);font-size:13px">من بيانات الجمهور (المتابعين المتصلين كل ساعة، آخر 28 يوم) — {'✅ التحديث التلقائي مفعّل: النشر يستعمل هاد النوافذ بدل المكتوبة يدويا' if auto_best else '⏸ التحديث التلقائي معطّل: النشر يستعمل النوافذ المكتوبة في الإعدادات'}</p>
+{best_html}
+<form method="post" action="/best-time"><button>🔄 حساب أفضل وقت</button></form>
+<form method="post" action="/apply-best-time"><button class="primary">✅ طبّق الأوقات المقترحة</button></form>
 </div>"""
     ready_html = ('<div class="post-grid">' + "".join(ready_cards) + '</div>'
                   if ready_cards else
@@ -1042,13 +1337,14 @@ def home_page() -> str:
 <div class="wrap">
 <header>
 <img class="logo" src="/logo" alt="NEWS OUSSAMA">
-<div><h1>NEWS OUSSAMA</h1><p>إعادة نشر تلقائية • فحص كل {esc(settings.get('check_every_minutes'))} دقيقة • حد أقصى {esc(settings.get('max_posts_per_check'))} منشور</p></div>
+<div><h1>NEWS OUSSAMA</h1><p>إعادة نشر تلقائية • فحص كل {esc(settings.get('check_every_minutes'))} دقيقة • حد أقصى {esc(settings.get('max_posts_per_check'))} منشور{project_label}</p></div>
 {mode_badge}
 </header>
 {status_html}
 {stats_cards}
 {token_card}
 {telegram_card}
+{whatsapp_card}
 
 <div class="card">
 <h2>📥 أضف منشور للطابور</h2>
@@ -1064,6 +1360,8 @@ def home_page() -> str:
 {ready_html}
 </div>
 
+{failed_card}
+
 <div class="card">
 <h2>📺 المصادر</h2>
 {table(src_rows, ["الاسم", "الرابط", "مفعّل", "إجراءات"])}
@@ -1072,14 +1370,17 @@ def home_page() -> str:
 
 <div class="card">
 <h2>📄 الوجهات (صفحاتك)</h2>
-{table(dst_rows, ["الاسم", "page_id", "مفعّل", "إجراءات"])}
-{row_form("/add-destination", {"name": "", "url": "", "page_id": ""}, "إضافة وجهة")}
+{table(dst_rows, ["الاسم", "page_id / account_id", "مفعّل", "إجراءات"])}
+{row_form("/add-destination", {"name": "", "url": "", "page_id": "", "kind": "", "account_id": ""}, "إضافة وجهة")}
+<p style="color:var(--muted);font-size:13px">وجهة إنستغرام: النوع <code>instagram</code> ومعرّف الحساب <code>account_id</code> من <code>instagram-cli accounts</code> — نفس الكليب بالشعار يتنشر كـ Reel. النشر الأول قد يطلب موافقة (بطاقة) مثل facebook-cli.</p>
 </div>
 
 <div class="card">
 <h2>⚙️ الإعدادات</h2>
 {settings_form}
 </div>
+
+{best_card}
 
 <div class="card">
 <h2>🩺 فحص النظام</h2>

@@ -29,8 +29,15 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
+from src.paths import project_root  # noqa: E402
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py). sys.path above
+# stays the repo root — the code lives there, not in the project.
+BASE = project_root()
+
 from src import state as state_mod  # noqa: E402
-from src.caption import build_caption  # noqa: E402
+from src.caption import build_caption, caption_for_destination  # noqa: E402
 from src.config import (CONFIG_PATH, enabled_destinations, enabled_sources,  # noqa: E402
                         env, load_config, validate_config)
 from src.downloader import download_video, post_id_from_url, post_info  # noqa: E402
@@ -112,20 +119,36 @@ def publish_commands(cfg: dict, record: dict) -> list[dict]:
     and Professional Consent is approved; otherwise they stay queued.
     """
     settings = cfg.get("settings", {})
-    cap = settings.get("caption", {})
-    text = build_caption(record["caption"], cap.get("template", "{caption}"),
-                         int(cap.get("max_chars", 1024)),
-                         cap.get("hashtags") or [])
     cmds = []
     for d in cfg.get("destinations", []):
         if not d.get("enabled", True):
             continue
+        text = caption_for_destination(cfg, d, record["caption"])
         if d.get("kind") == "profile":
             cmds.append({
                 "destination": d["name"],
                 "command": ["facebook-cli", "post", "create", "--message", text,
                             "--file", record["watermarked"]],
             })
+        elif d.get("kind") == "instagram":
+            account_id = d.get("account_id") or ""
+            if not account_id:
+                cmds.append({"destination": d["name"],
+                             "blocked": "account_id missing — run "
+                             "instagram-cli accounts and paste the "
+                             "account id"})
+            else:
+                cmd = ["instagram-cli", "post-feed", "--account-id",
+                       account_id, "--file", record["watermarked"]]
+                wm = record["watermarked"]
+                if not str(wm).lower().endswith((".jpg", ".jpeg", ".png",
+                                                  ".webp")):
+                    from pathlib import Path as _Path
+                    stem = _Path(wm).stem
+                    cmd += ["--cover",
+                            str(_Path(wm).with_name(f"{stem}-cover.jpg"))]
+                cmd += ["--caption", text]
+                cmds.append({"destination": d["name"], "command": cmd})
         else:
             pid = d.get("page_id") or ""
             if not pid:
@@ -215,6 +238,39 @@ def next_window_start(windows: list[str] | None,
             return f"{start // 60:02d}:{start % 60:02d}"
     first = starts[0]
     return f"{first // 60:02d}:{first % 60:02d}"
+
+
+def effective_publish_windows(cfg: dict,
+                              now: datetime | None = None) -> list[str]:
+    """Publish windows in force now.
+
+    When settings.publish.auto_best_time is on and
+    state/best_time.json holds fresh (<= 7 days) windows from the
+    Pages' own audience data, those win — the audience beats a
+    hand-written guess. Otherwise the configured windows. A missing
+    or stale best-time file falls back silently to the configured
+    windows, so publishing never blocks on insights.
+    """
+    publish = cfg.get("settings", {}).get("publish", {}) or {}
+    configured = publish.get("windows") or []
+    if not publish.get("auto_best_time"):
+        return configured
+    try:
+        from src.stats import BEST_TIME_MAX_AGE_DAYS, load_best_time
+        best = load_best_time()
+    except Exception:  # noqa: BLE001 — insights must never block publishing
+        return configured
+    now = now or datetime.now()
+    windows: list[str] = []
+    for entry in best.values():
+        refreshed = entry.get("refreshed_at") or ""
+        try:
+            age = (now - datetime.fromisoformat(refreshed)).days
+        except ValueError:
+            continue
+        if age <= BEST_TIME_MAX_AGE_DAYS:
+            windows.extend(entry.get("windows") or [])
+    return sorted(set(windows)) or configured
 
 
 def refresh_ready(cfg: dict) -> dict:
@@ -531,7 +587,7 @@ def publish_ready(cfg: dict, token: str = "") -> None:
     another. ``token`` here is only that shared fallback.
     """
     ready = state_mod.load_json(READY, {})
-    windows = cfg.get("settings", {}).get("publish", {}).get("windows") or []
+    windows = effective_publish_windows(cfg)
     if not in_publish_window(windows):
         print(f"  ⏸ outside publish window; next window starts "
               f"{next_window_start(windows)}")
@@ -540,15 +596,11 @@ def publish_ready(cfg: dict, token: str = "") -> None:
     published_count = 0
     failed: list[str] = []
     for pid, rec in ready.items():
-        settings = cfg.get("settings", {})
-        cap = settings.get("caption", {})
-        text = build_caption(rec["caption"], cap.get("template", "{caption}"),
-                             int(cap.get("max_chars", 1024)),
-                             cap.get("hashtags") or [])
         for dest in cfg.get("destinations", []):
             if not dest.get("enabled", True):
                 continue
             name = dest["name"]
+            text = caption_for_destination(cfg, dest, rec["caption"])
             if state_mod.is_published(pid, name):
                 continue
             if is_publish_abandoned(pid, name):

@@ -12,7 +12,11 @@ from pathlib import Path
 
 import yaml
 
-BASE = Path(__file__).resolve().parent.parent
+from src.paths import project_root
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py).
+BASE = project_root()
 CONFIG_PATH = BASE / "config.yaml"
 
 DEFAULTS = {
@@ -25,7 +29,7 @@ DEFAULTS = {
                     "hashtags": []},
         "editor": {"crop_to_9x16": False, "max_duration_seconds": 0,
                    "loudnorm": False},
-        "publish": {"mode": "draft"},
+        "publish": {"mode": "draft", "auto_best_time": False},
     }
 }
 
@@ -89,13 +93,33 @@ def validate_config(cfg: dict) -> list[str]:
     if not cfg.get("destinations"):
         problems.append("no destinations configured")
     for dst in cfg.get("destinations", []):
-        if not dst.get("url") and not dst.get("page_id"):
+        # a disabled destination needs nothing — it is not published
+        # to, so a missing page_id/account_id is not a problem
+        if not dst.get("enabled", True):
+            continue
+        if not dst.get("url") and not dst.get("page_id") and not dst.get("account_id"):
             problems.append(f"destination {dst.get('name', '?')} has no url/page_id")
-        if dst.get("kind") != "profile" and not dst.get("page_id"):
+        if dst.get("kind") == "instagram":
+            if not dst.get("account_id"):
+                problems.append(
+                    f"destination {dst.get('name', '?')}: account_id "
+                    "missing — run instagram-cli accounts and paste the "
+                    "account id"
+                )
+        elif dst.get("kind") != "profile" and not dst.get("page_id"):
             problems.append(
                 f"destination {dst.get('name', '?')}: page_id missing — "
                 "publish once via the browser, then post read returns owner_id"
             )
+        if ("caption_template" in dst
+                and not isinstance(dst.get("caption_template"), str)):
+            problems.append(
+                f"destination {dst.get('name', '?')}: caption_template "
+                "must be a string")
+        if ("hashtags" in dst
+                and not isinstance(dst.get("hashtags"), list)):
+            problems.append(
+                f"destination {dst.get('name', '?')}: hashtags must be a list")
     settings = cfg.get("settings", {})
     for key, minimum in (("check_every_minutes", 1),
                          ("max_posts_per_check", 1)):
@@ -117,6 +141,9 @@ def validate_config(cfg: dict) -> list[str]:
             if len(parts) != 2 or not all(
                     len(p) == 5 and p[2] == ":" for p in parts):
                 problems.append(f"publish window {w!r} is not HH:MM-HH:MM")
+    auto_best = settings.get("publish", {}).get("auto_best_time")
+    if auto_best is not None and not isinstance(auto_best, bool):
+        problems.append("publish.auto_best_time must be true or false")
     return problems
 
 

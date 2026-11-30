@@ -17,6 +17,7 @@ settings:
     min_duration_seconds: 0
   publish:
     mode: auto
+    auto_best_time: false
     windows: []
   cleanup:
     keep_days: 30

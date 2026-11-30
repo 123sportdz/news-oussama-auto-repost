@@ -26,8 +26,15 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
+from src.paths import project_root  # noqa: E402
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py). sys.path above
+# stays the repo root — the code lives there, not in the project.
+BASE = project_root()
+
 from src import state as state_mod  # noqa: E402
-from src.config import reload_dotenv  # noqa: E402
+from src.config import env, reload_dotenv  # noqa: E402
 
 GRAPH_VERSION = "v21.0"
 GRAPH_BASE = f"https://graph.facebook.com/{GRAPH_VERSION}"
@@ -201,6 +208,83 @@ def load_token_status() -> dict:
     # Path computed at call time (not import time) so tests can point
     # BASE at a temp dir.
     return state_mod.load_json(BASE / "state" / "token_status.json", {})
+
+
+def fetch_page_token(page_id: str, user_token: str, urlopen=None) -> str:
+    """Fetch a fresh Page token with a long-lived User token.
+
+    GET /{page-id}?fields=access_token — the User token must carry
+    pages_manage_posts (the Explorer token from
+    docs/get-page-tokens.md does). Raises ValueError on any Graph
+    error; the message never contains the token.
+    """
+    urlopen = urlopen or urllib.request.urlopen
+    payload = _graph_get(
+        str(page_id),
+        {"fields": "access_token", "access_token": user_token.strip()},
+        urlopen)
+    token = (payload.get("access_token") or "").strip()
+    if not token:
+        raise ValueError(
+            "Graph لم يرجع توكن للصفحة — تحقق من الـ User Token")
+    return token
+
+
+def refresh_page_tokens(cfg: dict, urlopen=None) -> list[dict]:
+    """Re-fetch every Page token from the stored long-lived User token.
+
+    The User token lives in .env as FB_USER_ACCESS_TOKEN (pasted once
+    on the Tokens page). Each fetched Page token is validated exactly
+    like a pasted one and only written to .env when valid — a bad
+    fetch never overwrites a working token. Returns one row per Page
+    destination: name / page_id / status / page_name / error /
+    checked_at. status: "ok" / "invalid" / "missing_user_token" /
+    "error". The User token itself lasts ~60 days: when it dies the
+    rows say so and the user pastes a fresh one from the Explorer.
+    """
+    urlopen = urlopen or urllib.request.urlopen
+    user_token = env("FB_USER_ACCESS_TOKEN")
+    stored = load_token_status()
+    rows: list[dict] = []
+    for dest in cfg.get("destinations", []):
+        if dest.get("kind") == "profile":
+            continue
+        page_id = str(dest.get("page_id") or "")
+        name = dest.get("name") or page_id
+        checked_at = now_iso()
+        if not user_token:
+            rows.append({"name": name, "page_id": page_id,
+                         "status": "missing_user_token", "page_name": "",
+                         "error": "ما كاين حتى User Token — الصقو في "
+                                  "صفحة التوكنات",
+                         "checked_at": checked_at})
+            continue
+        try:
+            fresh = fetch_page_token(page_id, user_token, urlopen)
+        except ValueError as exc:
+            rows.append({"name": name, "page_id": page_id, "status": "error",
+                         "page_name": "", "error": str(exc),
+                         "checked_at": checked_at})
+            continue
+        result = validate_token(fresh, page_id, urlopen=urlopen)
+        stored[page_id] = {
+            **result,
+            "token_fingerprint": token_fingerprint(fresh),
+            "checked_at": checked_at,
+        }
+        if result["ok"]:
+            write_env_tokens({env_key_for_page(page_id): fresh})
+            rows.append({"name": name, "page_id": page_id, "status": "ok",
+                         "page_name": result.get("page_name", ""),
+                         "error": "", "checked_at": checked_at})
+        else:
+            rows.append({"name": name, "page_id": page_id,
+                         "status": "invalid",
+                         "page_name": result.get("page_name", ""),
+                         "error": result.get("error", ""),
+                         "checked_at": checked_at})
+    save_token_status(stored)
+    return rows
 
 
 def save_token_status(status: dict) -> None:

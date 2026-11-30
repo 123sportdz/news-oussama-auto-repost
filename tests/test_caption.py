@@ -5,7 +5,46 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.caption import build_caption, truncate
+from src.caption import build_caption, caption_for_destination, truncate
+
+
+class TestCaptionForDestination(unittest.TestCase):
+    def test_global_fallback(self):
+        cfg = {"settings": {"caption": {"template": "{caption}",
+                                        "max_chars": 1024,
+                                        "hashtags": ["dz"]}}}
+        self.assertEqual(
+            caption_for_destination(cfg, {"name": "NewsDz9"}, "goal"),
+            "goal\n#dz")
+
+    def test_destination_template_wins(self):
+        cfg = {"settings": {"caption": {"template": "{caption}",
+                                        "max_chars": 1024,
+                                        "hashtags": ["dz"]}}}
+        dest = {"name": "aljazaer07",
+                "caption_template": "🎬 {caption} | الجزائر سبعة"}
+        self.assertEqual(
+            caption_for_destination(cfg, dest, "goal"),
+            "🎬 goal | الجزائر سبعة\n#dz")
+
+    def test_destination_hashtags_replace_global(self):
+        cfg = {"settings": {"caption": {"template": "{caption}",
+                                        "max_chars": 1024,
+                                        "hashtags": ["dz"]}}}
+        dest = {"name": "NewsDz9", "hashtags": ["NewsDz9", "كرة"]}
+        out = caption_for_destination(cfg, dest, "goal")
+        self.assertIn("#NewsDz9", out)
+        self.assertIn("#كرة", out)
+        self.assertNotIn("#dz\n", out)
+
+    def test_empty_destination_hashtags_means_none(self):
+        cfg = {"settings": {"caption": {"template": "{caption}",
+                                        "max_chars": 1024,
+                                        "hashtags": ["dz"]}}}
+        self.assertEqual(
+            caption_for_destination(cfg, {"name": "X", "hashtags": []},
+                                    "goal"),
+            "goal")
 
 
 class TestCaption(unittest.TestCase):

@@ -31,6 +31,44 @@ from src.config import env
 
 CONSENT_ERROR = "PROFESSIONAL_CONSENT_REQUIRED"
 
+# Graph scheduling rules (Page videos and photos): a scheduled post
+# must go live at least 10 minutes from now and at most 30 days out.
+# publish_page_graph / publish_page_photo take scheduled_at (Unix
+# seconds) and send published=false + scheduled_publish_time.
+SCHEDULE_MIN_LEAD_SECONDS = 10 * 60
+SCHEDULE_MAX_LEAD_SECONDS = 30 * 24 * 3600
+
+
+def parse_schedule_time(value: str):
+    """Parse a dashboard datetime-local value ("YYYY-MM-DDTHH:MM",
+    local time) into a Unix timestamp, or None when unparseable."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        from datetime import datetime
+        return int(datetime.fromisoformat(value).timestamp())
+    except ValueError:
+        return None
+
+
+def validate_scheduled_at(scheduled_at, now: int | None = None) -> str | None:
+    """Error message when a scheduled time breaks the Graph rules,
+    None when it is fine. ``now`` is injectable for tests."""
+    import time as _time
+    if scheduled_at is None:
+        return "وقت الجدولة ناقص"
+    try:
+        ts = int(scheduled_at)
+    except (TypeError, ValueError):
+        return "وقت الجدولة غير صالح"
+    now = int(now if now is not None else _time.time())
+    if ts < now + SCHEDULE_MIN_LEAD_SECONDS:
+        return "وقت الجدولة لازم يكون بعد 10 دقائق على الأقل من درك"
+    if ts > now + SCHEDULE_MAX_LEAD_SECONDS:
+        return "وقت الجدولة ما يقدرش يفوت 30 يوم من درك"
+    return None
+
 # Resumable upload: files over this size go through the
 # start/transfer/finish flow instead of one big POST, so a slow
 # connection can still finish a 70 MB reel — one chunk at a time,
@@ -156,22 +194,30 @@ def publish_page_graph(page_id: str, text: str, video_path: Path | str,
                        token: str,
                        graph_version: str = "v21.0",
                        resumable_min_size: int = RESUMABLE_MIN_SIZE,
-                       chunk_size: int = CHUNK_SIZE) -> dict:
+                       chunk_size: int = CHUNK_SIZE,
+                       scheduled_at: int | None = None) -> dict:
     """Publish a video to a Page via the Graph API (video upload).
 
     Uses only the standard library so no extra dependency is needed.
     Files over ``resumable_min_size`` go through the resumable
     start/transfer/finish flow; smaller ones use a single POST.
-    Returns the Graph response (contains the video/post id).
+    With ``scheduled_at`` (Unix seconds) the video is scheduled
+    instead of published now (published=false +
+    scheduled_publish_time). Returns the Graph response (contains
+    the video/post id).
     """
     video_path = Path(video_path)
     if video_path.stat().st_size > resumable_min_size:
         return publish_page_graph_resumable(
             page_id, text, video_path, token, graph_version,
-            chunk_size=chunk_size)
+            chunk_size=chunk_size, scheduled_at=scheduled_at)
     url = f"https://graph.facebook.com/{graph_version}/{page_id}/videos"
+    fields = [("access_token", token), ("description", text)]
+    if scheduled_at is not None:
+        fields += [("published", "false"),
+                   ("scheduled_publish_time", str(int(scheduled_at)))]
     body = _multipart_body(
-        [("access_token", token), ("description", text)],
+        fields,
         file_field="source", filename=video_path.name,
         file_bytes=video_path.read_bytes())
     return _post_graph(
@@ -180,10 +226,54 @@ def publish_page_graph(page_id: str, text: str, video_path: Path | str,
         timeout=300)
 
 
+PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+_PHOTO_CONTENT_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+
+
+def is_photo_path(path: Path | str) -> bool:
+    """True when the file is a photo (not a video) by its suffix."""
+    return Path(path).suffix.lower() in PHOTO_SUFFIXES
+
+
+def publish_page_photo(page_id: str, text: str, photo_path: Path | str,
+                       token: str,
+                       graph_version: str = "v21.0",
+                       scheduled_at: int | None = None) -> dict:
+    """Publish a photo to a Page via the Graph API (/{page-id}/photos).
+
+    The photo is the watermarked file (see editor.watermark_photo).
+    With ``scheduled_at`` the photo is scheduled instead of published
+    now. Returns the Graph response (contains the photo/post id).
+    """
+    photo_path = Path(photo_path)
+    url = f"https://graph.facebook.com/{graph_version}/{page_id}/photos"
+    content_type = _PHOTO_CONTENT_TYPES.get(
+        photo_path.suffix.lower(), "image/jpeg")
+    fields = [("access_token", token), ("message", text)]
+    if scheduled_at is not None:
+        fields += [("published", "false"),
+                   ("scheduled_publish_time", str(int(scheduled_at)))]
+    body = _multipart_body(
+        fields,
+        file_field="source", filename=photo_path.name,
+        file_bytes=photo_path.read_bytes(),
+        file_content_type=content_type)
+    return _post_graph(
+        url, body,
+        {"Content-Type": f"multipart/form-data; boundary={_BOUNDARY}"},
+        timeout=180)
+
+
 def publish_page_graph_resumable(page_id: str, text: str,
                                  video_path: Path | str, token: str,
                                  graph_version: str = "v21.0",
-                                 chunk_size: int = CHUNK_SIZE) -> dict:
+                                 chunk_size: int = CHUNK_SIZE,
+                                 scheduled_at: int | None = None) -> dict:
     """Publish a large video via the resumable start/transfer/finish
     flow on /{page-id}/videos.
 
@@ -242,13 +332,17 @@ def publish_page_graph_resumable(page_id: str, text: str,
             start_offset, end_offset = new_offset, new_end
     title = text.strip().splitlines()[0][:100] if text.strip() \
         else "NEWS OUSSAMA"
-    return _post_graph_form(url, {
+    finish = {
         "upload_phase": "finish",
         "upload_session_id": session_id,
         "title": title,
         "description": text,
         "access_token": token,
-    }, timeout=120)
+    }
+    if scheduled_at is not None:
+        finish["published"] = "false"
+        finish["scheduled_publish_time"] = str(int(scheduled_at))
+    return _post_graph_form(url, finish, timeout=120)
 
 
 def publish_page_cli(page_id: str, text: str, video_path: Path | str,
@@ -297,15 +391,102 @@ def publish_profile_cli(text: str, video_path: Path | str,
         return {"raw": result.stdout}
 
 
+INSTAGRAM_CLI = "/opt/hatch/bin/instagram-cli"
+
+
+def video_cover(video_path: Path | str) -> Path:
+    """Cover frame for an Instagram reel: first frame at 1s as JPEG.
+
+    instagram-cli post-feed needs a --cover for every video. The
+    frame is cached next to the video (<stem>-cover.jpg) so a retry
+    does not re-extract it.
+    """
+    video_path = Path(video_path)
+    cover = video_path.with_name(f"{video_path.stem}-cover.jpg")
+    if cover.exists() and cover.stat().st_size > 0:
+        return cover
+    cmd = ["ffmpeg", "-y", "-ss", "1", "-i", str(video_path),
+           "-vframes", "1", "-q:v", "2", str(cover)]
+    try:
+        result = subprocess.run(cmd, text=True, capture_output=True,
+                                timeout=60)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
+        raise PublishError(f"could not extract a cover frame: {exc}")
+    if result.returncode != 0 or not cover.exists():
+        raise PublishError(
+            "could not extract a cover frame: "
+            f"{(result.stderr or '')[:300]}")
+    return cover
+
+
+def publish_instagram_cli(account_id: str, text: str,
+                          video_path: Path | str,
+                          instagram_cli: str = INSTAGRAM_CLI,
+                          scheduled_at: int | None = None) -> dict:
+    """Publish a reel (or a photo post) to Instagram with instagram-cli.
+
+    One MP4 publishes a reel shared to the feed; a photo publishes a
+    feed post. Videos need a --cover (auto-extracted from the first
+    frame). With ``scheduled_at`` the post is scheduled instead of
+    published now (--publish-at, RFC 3339 UTC).
+
+    instagram-cli asks for approval on a publish unless the user
+    allowed it for the current task — the first publish from a new
+    machine may wait on that approval card, exactly like the
+    facebook-cli route.
+    """
+    video_path = Path(video_path)
+    cmd = [instagram_cli, "post-feed", "--account-id", str(account_id),
+           "--file", str(video_path)]
+    if not is_photo_path(video_path):
+        cmd += ["--cover", str(video_cover(video_path))]
+    if text:
+        cmd += ["--caption", text]
+    if scheduled_at is not None:
+        from datetime import datetime, timezone
+        when = datetime.fromtimestamp(
+            int(scheduled_at), tz=timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%S+00:00")
+        cmd += ["--publish-at", when]
+    print("+", " ".join(cmd))
+    try:
+        result = subprocess.run(cmd, text=True, capture_output=True,
+                                timeout=300)
+    except subprocess.TimeoutExpired:
+        raise PublishError("instagram-cli publish timed out")
+    except (FileNotFoundError, OSError) as exc:
+        raise PublishError(f"instagram-cli not available: {exc}")
+    out = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 0:
+        raise PublishError(f"instagram-cli publish failed: {out[:500]}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return {"raw": result.stdout}
+
+
 def publish(destination: dict, text: str, video_path: Path | str,
-             token: str = "") -> dict:
+             token: str = "", scheduled_at: int | None = None) -> dict:
     """Publish to one destination, picking Graph API first, CLI second.
 
     Returns the publish response. Raises ConsentMissingError or
     PublishError. Never publishes to a destination without a page_id.
+    With ``scheduled_at`` the post is scheduled instead of published
+    now — that needs a Graph token; the CLI fallback cannot schedule.
     """
     if destination.get("kind") == "profile":
+        if scheduled_at is not None:
+            raise PublishError(
+                "الجدولة غير مدعومة للبروفايل — facebook-cli ينشر فورا فقط")
         return publish_profile_cli(text, video_path)
+    if destination.get("kind") == "instagram":
+        account_id = destination.get("account_id") or ""
+        if not account_id:
+            raise PublishError(
+                f"destination {destination.get('name')}: account_id missing — "
+                "run instagram-cli accounts and paste the account id")
+        return publish_instagram_cli(account_id, text, video_path,
+                                     scheduled_at=scheduled_at)
     page_id = destination.get("page_id") or ""
     if not page_id:
         raise PublishError(
@@ -313,5 +494,13 @@ def publish(destination: dict, text: str, video_path: Path | str,
             "publish once via the browser, then post read returns owner_id")
     page_token = token_for_destination(destination, token)
     if page_token:
-        return publish_page_graph(page_id, text, video_path, page_token)
+        if is_photo_path(video_path):
+            return publish_page_photo(page_id, text, video_path, page_token,
+                                     scheduled_at=scheduled_at)
+        return publish_page_graph(page_id, text, video_path, page_token,
+                                 scheduled_at=scheduled_at)
+    if scheduled_at is not None:
+        raise PublishError(
+            "الجدولة تحتاج توكن Graph API للصفحة — الصق التوكن في "
+            "صفحة التوكنات أولا")
     return publish_page_cli(page_id, text, video_path)

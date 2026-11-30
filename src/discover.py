@@ -29,22 +29,36 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
+from src.paths import project_root  # noqa: E402
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py). sys.path above
+# stays the repo root — the code lives there, not in the project.
+BASE = project_root()
+
 from src import state as state_mod  # noqa: E402
 from src.config import load_config  # noqa: E402
 from src.monitor import QUEUE, known_post_ids  # noqa: E402
 
 AUTH_FILE = BASE / "state" / "fb-auth.json"
 
-# /reel/123..., /watch/?v=123..., /video.php?v=123...
-POST_RE = re.compile(r"/(reel/|watch/\?v=|videos/|video\.php\?v=)(\d{6,})")
+# /reel/123..., /watch/?v=123..., /video.php?v=123..., /photo/?fbid=123...
+POST_RE = re.compile(
+    r"/(reel/|watch/\?v=|videos/|video\.php\?v=|photo/\?fbid=|"
+    r"photo\.php\?fbid=)(\d{6,})")
+# Album photo links carry the photo id after the album id:
+# /<page>/photos/a.123456789/987654321/
+ALBUM_PHOTO_RE = re.compile(r"/photos/a\.\d+/(\d{6,})")
 
 
 def extract_post_urls(html: str) -> list[str]:
-    """Post/reel URLs found in a Facebook page's HTML, in first-seen order.
+    """Post/reel/photo URLs found in a Facebook page's HTML, in first-seen order.
 
     Pure function — no browser needed, so it is unit-testable.
     The original URL form is kept: a /videos/ link stays /videos/,
     because rewriting it to /reel/ 404s when the video is not a reel.
+    Photo links are normalised to /photo/?fbid=<id> (the form the
+    downloader and publisher accept).
     """
     seen: dict[str, None] = {}
     for match in POST_RE.finditer(html or ""):
@@ -55,9 +69,15 @@ def extract_post_urls(html: str) -> list[str]:
             url = f"https://www.facebook.com/videos/{pid}"
         elif prefix.startswith("watch/"):
             url = f"https://www.facebook.com/watch/?v={pid}"
+        elif "photo" in prefix:
+            url = f"https://www.facebook.com/photo/?fbid={pid}"
         else:
             url = f"https://www.facebook.com/video.php?v={pid}"
         seen.setdefault(url, None)
+    for match in ALBUM_PHOTO_RE.finditer(html or ""):
+        pid = match.group(1)
+        seen.setdefault(f"https://www.facebook.com/photo/?fbid={pid}",
+                        None)
     return list(seen)
 
 
@@ -169,7 +189,10 @@ def discover_source(page_url: str, limit: int = 5,
 
 def _post_id_from_url(url: str) -> str:
     match = POST_RE.search(url)
-    return match.group(2) if match else url
+    if match:
+        return match.group(2)
+    match = ALBUM_PHOTO_RE.search(url)
+    return match.group(1) if match else url
 
 
 def discover_all(cfg: dict) -> dict:

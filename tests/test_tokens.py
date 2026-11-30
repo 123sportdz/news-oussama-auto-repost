@@ -414,6 +414,101 @@ class DashboardSaveTokensTest(unittest.TestCase):
         self.assertIn(f"token_{DZ7_PAGE}", page)
         self.assertNotIn(FAKE_TOKEN_NEWS, page)
 
+    def test_tokens_page_has_refresh_section(self):
+        page = dashboard_mod.tokens_page()
+        self.assertIn("تجديد التوكنات", page)
+        self.assertIn("/tokens-user", page)
+        self.assertIn("/tokens-refresh", page)
+
+
+class RefreshPageTokensTest(unittest.TestCase):
+    def setUp(self):
+        _isolate_dotenv(self)
+        self._orig_user_token = os.environ.get("FB_USER_ACCESS_TOKEN")
+        os.environ["FB_USER_ACCESS_TOKEN"] = "EAAUserTokenLongLived123"
+        self.cfg = {"destinations": [
+            {"name": "NewsDz9", "page_id": NEWS_PAGE},
+            {"name": "aljazaer07", "page_id": DZ7_PAGE},
+            {"name": "Oussama — profile", "kind": "profile"},
+        ]}
+
+    def tearDown(self):
+        if self._orig_user_token is None:
+            os.environ.pop("FB_USER_ACCESS_TOKEN", None)
+        else:
+            os.environ["FB_USER_ACCESS_TOKEN"] = self._orig_user_token
+        _restore_dotenv(self)
+
+    def _urlopen(self, req, timeout=None):
+        url = req.full_url
+        if NEWS_PAGE in url and "fields=access_token" in url:
+            return FakeResponse({"access_token": FAKE_TOKEN_NEWS})
+        if DZ7_PAGE in url and "fields=access_token" in url:
+            return FakeResponse({"access_token": FAKE_TOKEN_DZ7})
+        if "debug_token" in url:
+            return FakeResponse({"data": {
+                "is_valid": True, "type": "PAGE", "expires_at": 0,
+                "scopes": ["pages_show_list", "pages_read_engagement",
+                           "pages_manage_posts"]}})
+        if "/me?" in url:
+            # the me call carries the page token — route on its value
+            if FAKE_TOKEN_NEWS in url:
+                return FakeResponse({"id": NEWS_PAGE, "name": "News Dz"})
+            return FakeResponse({"id": DZ7_PAGE, "name": "الجزائر سبعة"})
+        raise AssertionError(f"unexpected Graph URL: {url}")
+
+    def test_fetch_page_token(self):
+        token = tokens_mod.fetch_page_token(
+            NEWS_PAGE, "EAAUserTokenLongLived123", urlopen=self._urlopen)
+        self.assertEqual(token, FAKE_TOKEN_NEWS)
+
+    def test_fetch_page_token_empty_raises(self):
+        def empty(req, timeout=None):
+            return FakeResponse({})
+
+        with self.assertRaises(ValueError):
+            tokens_mod.fetch_page_token(NEWS_PAGE, "EAAUser", urlopen=empty)
+
+    def test_refresh_writes_valid_tokens_to_env(self):
+        rows = tokens_mod.refresh_page_tokens(self.cfg,
+                                             urlopen=self._urlopen)
+        self.assertEqual([r["status"] for r in rows], ["ok", "ok"])
+        self.assertEqual(len(rows), 2)  # profile skipped
+        stored = tokens_mod.read_env_tokens()
+        self.assertEqual(stored[f"FB_PAGE_ACCESS_TOKEN_{NEWS_PAGE}"],
+                         FAKE_TOKEN_NEWS)
+        self.assertEqual(stored[f"FB_PAGE_ACCESS_TOKEN_{DZ7_PAGE}"],
+                         FAKE_TOKEN_DZ7)
+
+    def test_refresh_without_user_token_reports_missing(self):
+        os.environ.pop("FB_USER_ACCESS_TOKEN", None)
+        config_mod._DOTENV_LOADED = False
+        rows = tokens_mod.refresh_page_tokens(self.cfg,
+                                             urlopen=self._urlopen)
+        self.assertEqual([r["status"] for r in rows],
+                         ["missing_user_token", "missing_user_token"])
+        self.assertEqual(tokens_mod.read_env_tokens(), {})
+
+    def test_bad_fetch_never_overwrites_working_token(self):
+        tokens_mod.write_env_tokens(
+            {f"FB_PAGE_ACCESS_TOKEN_{NEWS_PAGE}": "OLD-WORKING-TOKEN"})
+        tokens_mod.write_env_tokens(
+            {f"FB_PAGE_ACCESS_TOKEN_{DZ7_PAGE}": "OLD-WORKING-TOKEN-2"})
+
+        def failing_fetch(req, timeout=None):
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {},
+                io.BytesIO(b'{"error": {"message": "bad user token"}}'))
+
+        rows = tokens_mod.refresh_page_tokens(self.cfg,
+                                             urlopen=failing_fetch)
+        self.assertEqual([r["status"] for r in rows], ["error", "error"])
+        stored = tokens_mod.read_env_tokens()
+        self.assertEqual(stored[f"FB_PAGE_ACCESS_TOKEN_{NEWS_PAGE}"],
+                         "OLD-WORKING-TOKEN")
+        self.assertEqual(stored[f"FB_PAGE_ACCESS_TOKEN_{DZ7_PAGE}"],
+                         "OLD-WORKING-TOKEN-2")
+
 
 if __name__ == "__main__":
     unittest.main()

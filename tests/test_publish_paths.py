@@ -53,7 +53,7 @@ class DashboardPublishTokenTest(_ReadyFixture):
     def test_publish_one_uses_per_page_token_not_shared(self):
         calls = {}
         orig = dashboard.publish
-        dashboard.publish = lambda dest, text, path, token="": calls.__setitem__(
+        dashboard.publish = lambda dest, text, path, token="", **kw: calls.__setitem__(
             "token", token)
         try:
             with mock.patch.dict(
@@ -71,7 +71,7 @@ class DashboardPublishTokenTest(_ReadyFixture):
         calls = {}
         orig = dashboard.publish
 
-        def fake_publish(dest, text, path, token=""):
+        def fake_publish(dest, text, path, token="", **kw):
             calls[dest["name"]] = token
             return {"id": "v1"}
         dashboard.publish = fake_publish
@@ -92,7 +92,7 @@ class DashboardPublishTokenTest(_ReadyFixture):
     def test_publish_one_falls_back_to_shared_token(self):
         calls = {}
         orig = dashboard.publish
-        dashboard.publish = lambda dest, text, path, token="": calls.__setitem__(
+        dashboard.publish = lambda dest, text, path, token="", **kw: calls.__setitem__(
             "token", token)
         try:
             with mock.patch.dict(
@@ -109,7 +109,7 @@ class MonitorPublishTokenTest(_ReadyFixture):
         calls = {}
         orig = monitor.publish
 
-        def fake_publish(dest, text, path, token=""):
+        def fake_publish(dest, text, path, token="", **kw):
             calls[dest["name"]] = token
             return {"id": "v1"}
         monitor.publish = fake_publish
@@ -129,7 +129,7 @@ class MonitorPublishTokenTest(_ReadyFixture):
     def test_publish_ready_falls_back_to_shared_token(self):
         calls = {}
         orig = monitor.publish
-        monitor.publish = lambda dest, text, path, token="": calls.__setitem__(
+        monitor.publish = lambda dest, text, path, token="", **kw: calls.__setitem__(
             dest["name"], token) or {"id": "v1"}
         try:
             with mock.patch.dict(

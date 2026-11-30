@@ -25,12 +25,23 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
+from src.paths import project_root  # noqa: E402
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py). sys.path above
+# stays the repo root — the code lives there, not in the project.
+BASE = project_root()
+
 from src import state as state_mod  # noqa: E402
 from src.config import env  # noqa: E402
 from src.downloader import FACEBOOK_CLI  # noqa: E402
 from src.publisher import token_for_destination  # noqa: E402
 
 STATS = BASE / "state" / "stats.json"
+BEST_TIME = BASE / "state" / "best_time.json"
+# Best-time windows older than this are stale — the audience moves,
+# and a hand-written window beats a month-old guess.
+BEST_TIME_MAX_AGE_DAYS = 7
 
 ENGAGEMENT_KEYS = ("like", "comment", "share", "view", "reaction", "play")
 GRAPH_VERSION = "v21.0"
@@ -84,12 +95,16 @@ def stats_url(result) -> str | None:
         return None
     if result.get("url"):
         return result["url"]
-    vid = result.get("video_id")
-    if vid:
-        return f"https://www.facebook.com/reel/{vid}"
     # a bare post id is only a reel when the result says so (or says
     # nothing) — a photo post id guessed as a reel URL never resolves
     media = (result.get("media_type") or result.get("type") or "video")
+    if str(media).lower() == "photo":
+        vid = result.get("id") or result.get("post_id")
+        if vid:
+            return f"https://www.facebook.com/photo/?fbid={vid}"
+    vid = result.get("video_id")
+    if vid:
+        return f"https://www.facebook.com/reel/{vid}"
     if str(media).lower() in ("video", "reel"):
         vid = result.get("id") or result.get("post_id")
         if vid:
@@ -221,3 +236,101 @@ def refresh_stats(cfg: dict, facebook_cli: str = FACEBOOK_CLI) -> dict:
             }
     state_mod.save_json(STATS, stats)
     return stats
+
+
+# ------------------------------------------------------- best time to post ---
+
+def read_fans_online(page_id: str, token: str,
+                     urlopen=None) -> dict[int, float]:
+    """Average fans online per hour (0-23) over the last 28 days.
+
+    Uses the page_fans_online insight (hourly online fans, one value
+    per day). Returns {hour: average fans} — empty when the insight
+    is unavailable (a Page with no token, or a Graph error).
+    """
+    payload = _graph_get(
+        f"{page_id}/insights",
+        {"metric": "page_fans_online", "period": "day",
+         "date_preset": "last_28d"},
+        token, urlopen)
+    if not payload:
+        return {}
+    totals: dict[int, float] = {}
+    counts: dict[int, int] = {}
+    for row in payload.get("data") or []:
+        for point in row.get("values") or []:
+            value = point.get("value") or {}
+            if not isinstance(value, dict):
+                continue
+            for hour, count in value.items():
+                try:
+                    h = int(hour)
+                    totals[h] = totals.get(h, 0.0) + float(count)
+                    counts[h] = counts.get(h, 0) + 1
+                except (TypeError, ValueError):
+                    continue
+    return {h: totals[h] / counts[h] for h in sorted(totals)}
+
+
+def best_publish_hours(fans_by_hour: dict, top_n: int = 3) -> list[int]:
+    """Top N hours by average fans online, earliest first on ties."""
+    ranked = sorted(fans_by_hour.items(), key=lambda kv: (-kv[1], kv[0]))
+    return sorted(h for h, _ in ranked[:max(top_n, 0)])
+
+
+def best_publish_windows(fans_by_hour: dict, top_n: int = 3,
+                         window_hours: int = 2) -> list[str]:
+    """Publish windows ("HH:00-HH:00") around the top hours.
+
+    A 2-hour window per top hour: the post goes live while the
+    audience is at its peak. Overnight wrap ("23:00-01:00") is
+    valid — in_publish_window handles it.
+    """
+    return [f"{h:02d}:00-{(h + window_hours) % 24:02d}:00"
+            for h in best_publish_hours(fans_by_hour, top_n)]
+
+
+def best_windows_for_page(page_id: str, token: str, urlopen=None,
+                          top_n: int = 3) -> list[str]:
+    """Best publish windows for one Page, from its own audience data."""
+    return best_publish_windows(read_fans_online(page_id, token, urlopen),
+                                top_n)
+
+
+def load_best_time() -> dict:
+    # Path computed at call time (not import time) so tests can point
+    # BEST_TIME at a temp dir.
+    return state_mod.load_json(BEST_TIME, {})
+
+
+def refresh_best_time(cfg: dict, urlopen=None) -> dict:
+    """Best publish windows per Page from fans-online insights.
+
+    Saved to state/best_time.json:
+    {page_id: {name, hours, windows, refreshed_at}}. A Page without
+    a token, or with a failed read, keeps its previous entry — a
+    missing read must never erase the last good suggestion.
+    """
+    best = load_best_time()
+    shared = env("FB_PAGE_ACCESS_TOKEN")
+    for dest in cfg.get("destinations", []):
+        if dest.get("kind") == "profile":
+            continue
+        page_id = str(dest.get("page_id") or "")
+        if not page_id:
+            continue
+        token = token_for_destination(dest, shared)
+        if not token:
+            continue
+        fans = read_fans_online(page_id, token, urlopen)
+        hours = best_publish_hours(fans)
+        if not hours:
+            continue
+        best[page_id] = {
+            "name": dest.get("name") or page_id,
+            "hours": hours,
+            "windows": best_publish_windows(fans),
+            "refreshed_at": datetime.now().isoformat(timespec="seconds"),
+        }
+    state_mod.save_json(BEST_TIME, best)
+    return best
