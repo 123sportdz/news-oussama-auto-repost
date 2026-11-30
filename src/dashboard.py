@@ -35,8 +35,15 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BASE))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from src.paths import project_name, project_root  # noqa: E402
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py). sys.path above
+# stays the repo root — the code lives there, not in the project.
+BASE = project_root()
 
 from src import tokens as tokens_mod  # noqa: E402
 from src.caption import build_caption, caption_for_destination  # noqa: E402
@@ -675,7 +682,7 @@ class Handler(BaseHTTPRequestHandler):
                 "last_action": get_status(),
             }), "application/json; charset=utf-8")
         if self.path == "/logo":
-            logo = BASE / "assets" / "watermark-320.png"
+            logo = REPO_ROOT / "assets" / "watermark-320.png"
             if logo.is_file():
                 return self._send_file(logo)
             return self._send("<h1>404</h1>", status=404)
@@ -1238,6 +1245,8 @@ def home_page() -> str:
 
     mode = (settings.get("publish", {}) or {}).get("mode", "draft")
     mode_badge = (f'<span class="mode-badge">{"🚀 تلقائي" if mode == "auto" else "📝 مسودة"}</span>')
+    project_label = (f" • المشروع: {esc(project_name())}"
+                     if project_name() else " • المشروع الرئيسي")
     token_rows = []
     for row in tokens_mod.destination_token_status(cfg):
         token_rows.append([
@@ -1328,7 +1337,7 @@ def home_page() -> str:
 <div class="wrap">
 <header>
 <img class="logo" src="/logo" alt="NEWS OUSSAMA">
-<div><h1>NEWS OUSSAMA</h1><p>إعادة نشر تلقائية • فحص كل {esc(settings.get('check_every_minutes'))} دقيقة • حد أقصى {esc(settings.get('max_posts_per_check'))} منشور</p></div>
+<div><h1>NEWS OUSSAMA</h1><p>إعادة نشر تلقائية • فحص كل {esc(settings.get('check_every_minutes'))} دقيقة • حد أقصى {esc(settings.get('max_posts_per_check'))} منشور{project_label}</p></div>
 {mode_badge}
 </header>
 {status_html}

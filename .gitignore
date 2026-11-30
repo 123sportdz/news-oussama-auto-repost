@@ -1,6 +1,9 @@
 # Secrets — never commit
 .env
 
+# Projects: each has its own .env, Facebook session and publish history
+projects/
+
 # Processed media + local state (big files, machine-specific)
 state/downloads/*
 !state/downloads/.gitkeep

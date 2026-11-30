@@ -20,6 +20,13 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
+from src.paths import project_root  # noqa: E402
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py). sys.path above
+# stays the repo root — the code lives there, not in the project.
+BASE = project_root()
+
 from src import state as state_mod  # noqa: E402
 
 STATE_DIR = state_mod.STATE

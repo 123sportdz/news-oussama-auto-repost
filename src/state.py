@@ -11,7 +11,11 @@ import json
 import os
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent.parent
+from src.paths import project_root
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py).
+BASE = project_root()
 STATE = BASE / "state"
 SEEN = STATE / "seen.json"
 PUBLISHED = STATE / "published.json"

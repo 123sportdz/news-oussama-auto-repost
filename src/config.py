@@ -12,7 +12,11 @@ from pathlib import Path
 
 import yaml
 
-BASE = Path(__file__).resolve().parent.parent
+from src.paths import project_root
+
+# Data root: the repo root by default, or projects/<name>/ when
+# NEWS_OUSSAMA_PROJECT is set (see src/paths.py).
+BASE = project_root()
 CONFIG_PATH = BASE / "config.yaml"
 
 DEFAULTS = {
@@ -89,7 +93,11 @@ def validate_config(cfg: dict) -> list[str]:
     if not cfg.get("destinations"):
         problems.append("no destinations configured")
     for dst in cfg.get("destinations", []):
-        if not dst.get("url") and not dst.get("page_id"):
+        # a disabled destination needs nothing — it is not published
+        # to, so a missing page_id/account_id is not a problem
+        if not dst.get("enabled", True):
+            continue
+        if not dst.get("url") and not dst.get("page_id") and not dst.get("account_id"):
             problems.append(f"destination {dst.get('name', '?')} has no url/page_id")
         if dst.get("kind") == "instagram":
             if not dst.get("account_id"):
