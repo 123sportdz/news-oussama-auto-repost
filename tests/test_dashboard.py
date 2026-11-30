@@ -131,6 +131,62 @@ class DashboardButtonsTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertNotIn(FIXTURE_PID, monitor_mod.load_publish_failures())
 
+    def test_home_page_lists_failed_publishes_with_retry(self):
+        from src import monitor as monitor_mod
+        before = monitor_mod.load_publish_failures()
+        monitor_mod.save_publish_failures({
+            FIXTURE_PID: {"NewsDz9": {"attempts": 2,
+                                      "error": "500 boom",
+                                      "alerted": True,
+                                      "abandoned": False}}})
+        try:
+            page = dashboard.home_page()
+        finally:
+            monitor_mod.save_publish_failures(before)
+        self.assertIn("منشورات فاشلة", page)
+        self.assertIn("500 boom", page)
+        self.assertIn("/retry-failed", page)
+        self.assertIn("/clear-failed", page)
+        self.assertIn("إعادة المحاولة", page)
+
+    def test_failed_post_not_in_ready_shows_rescue_note(self):
+        from src import monitor as monitor_mod
+        before = monitor_mod.load_publish_failures()
+        monitor_mod.save_publish_failures({
+            "111111111111111": {"NewsDz9": {"attempts": 3,
+                                            "error": "400 bad video",
+                                            "alerted": True,
+                                            "abandoned": True}}})
+        try:
+            page = dashboard.home_page()
+        finally:
+            monitor_mod.save_publish_failures(before)
+        self.assertIn("أعد سحبه أولا", page)
+
+    def test_retry_failed_job_publishes_and_clears_record(self):
+        from src import monitor as monitor_mod
+        monitor_mod.save_publish_failures({
+            FIXTURE_PID: {"NewsDz9": {"attempts": 3,
+                                      "error": "400 bad video",
+                                      "alerted": True,
+                                      "abandoned": True}}})
+        orig_publish_one = dashboard._publish_one
+        calls = {}
+
+        def fake_publish_one(cfg, pid, dest_name, **kwargs):
+            calls["pid"] = pid
+            monitor_mod.clear_publish_failure(pid, dest_name)
+            return True, "✅ نُشر"
+
+        dashboard._publish_one = fake_publish_one
+        try:
+            dashboard._retry_failed_job(FIXTURE_PID, "NewsDz9")
+        finally:
+            dashboard._publish_one = orig_publish_one
+            monitor_mod.save_publish_failures({})
+        self.assertEqual(calls["pid"], FIXTURE_PID)
+        self.assertNotIn(FIXTURE_PID, monitor_mod.load_publish_failures())
+
 
 class DashboardServerTest(unittest.TestCase):
     @classmethod

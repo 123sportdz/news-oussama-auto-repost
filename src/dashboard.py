@@ -374,6 +374,20 @@ def _schedule_job(pid: str, dest_name: str, scheduled_at: int) -> None:
         set_status(f"❌ خطأ أثناء الجدولة: {exc}", False)
 
 
+def _retry_failed_job(pid: str, dest_name: str) -> None:
+    """One-click retry of a failed publish.
+
+    _publish_one already clears the failure record and starts fresh,
+    so a manual retry is never blocked by the automatic give-up cap.
+    """
+    try:
+        cfg = load_config()
+        ok, msg = _publish_one(cfg, pid, dest_name)
+        set_status(msg, ok)
+    except Exception as exc:  # noqa: BLE001 — the banner must never stay on "retrying…"
+        set_status(f"❌ خطأ أثناء إعادة المحاولة: {exc}", False)
+
+
 def _process_queue_job() -> None:
     try:
         cfg = load_config()
@@ -768,6 +782,17 @@ class Handler(BaseHTTPRequestHandler):
             set_status("⏳ جارٍ النشر إلى كل الوجهات …")
             _run_in_background(_publish_job, get("pid"), None)
             return self._redirect_home()
+        elif path == "/retry-failed":
+            set_status(f"⏳ جارٍ إعادة محاولة النشر إلى "
+                       f"{get('destination')} …")
+            _run_in_background(_retry_failed_job, get("pid"),
+                               get("destination"))
+            return self._redirect_home()
+        elif path == "/clear-failed":
+            clear_publish_failure(get("pid"), get("destination"))
+            set_status(f"🗑 حُذف سجل فشل النشر إلى {get('destination')} "
+                       f"للمنشور {get('pid')}")
+            return self._redirect_home()
         elif path == "/delete-ready":
             pid = get("pid")
             ready = state_mod.load_json(READY, {})
@@ -1040,6 +1065,42 @@ def home_page() -> str:
 <div class="actions">{actions}</div>
 </div>""")
 
+    failed_rows = []
+    for pid, per_dest in failures.items():
+        rec = ready.get(pid) or {}
+        caption = (rec.get("caption") or "")[:80]
+        for dest_name, fail in per_dest.items():
+            attempts = fail.get("attempts", 0)
+            badge = ('⛔ متوقف بعد 3 محاولات' if fail.get("abandoned")
+                     else f'⚠️ فشل — محاولة {attempts}/3')
+            if pid in ready:
+                retry = (f'<form method="post" action="/retry-failed">'
+                         f'<input type="hidden" name="pid" value="{esc(pid)}">'
+                         f'<input type="hidden" name="destination" '
+                         f'value="{esc(dest_name)}">'
+                         f'<button class="primary">🔄 إعادة المحاولة'
+                         f'</button></form>')
+            else:
+                retry = ('<span style="color:var(--muted);font-size:13px">'
+                         'المنشور محذوف من الجاهز — أعد سحبه أولا</span>')
+            failed_rows.append([
+                esc(pid), esc(caption), esc(dest_name), badge,
+                esc(fail.get("error") or ""),
+                retry + (f'<form method="post" action="/clear-failed">'
+                         f'<input type="hidden" name="pid" value="{esc(pid)}">'
+                         f'<input type="hidden" name="destination" '
+                         f'value="{esc(dest_name)}">'
+                         f'<button>🗑 حذف من القائمة</button></form>'),
+            ])
+    failed_card = ""
+    if failed_rows:
+        failed_card = f"""
+<div class="card">
+<h2>⛔ منشورات فاشلة <span class="count">({len(failed_rows)})</span></h2>
+{table(failed_rows, ["المنشور", "النص", "الوجهة", "الحالة", "الخطأ", "إجراءات"])}
+<p style="color:var(--muted);font-size:13px">إعادة المحاولة تبدأ من جديد — ما يحسبش المحاولات القديمة ولا التوقف التلقائي بعد 3 محاولات.</p>
+</div>"""
+
     stats = state_mod.load_json(STATS, {})
     diag = state_mod.load_json(DIAGNOSTICS, {})
     diag_rows = []
@@ -1186,6 +1247,8 @@ def home_page() -> str:
 <h2>🎬 جاهز للنشر <span class="count">({len(ready)})</span></h2>
 {ready_html}
 </div>
+
+{failed_card}
 
 <div class="card">
 <h2>📺 المصادر</h2>
