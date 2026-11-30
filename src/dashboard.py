@@ -31,6 +31,7 @@ import re
 import sys
 import threading
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -219,6 +220,18 @@ def tokens_page(message: str = "", ok: bool = True) -> str:
 </form>
 {remove_btn}
 </div>""")
+    user_token = env("FB_USER_ACCESS_TOKEN")
+    refresh_card = f"""
+<div class="card">
+<h2>🔄 تجديد التوكنات بزر واحد</h2>
+<p style="color:var(--muted);font-size:13px">الصق الـ User Token الطويل الأمد (60 يوم) مرة وحدة — من بعدها زر التجديد يجيب توكن جديد لكل صفحة بلا متصفح. الـ User Token يموت بعد 60 يوم: كي يموت، الصق واحد جديد من Graph API Explorer.</p>
+<p>{f"المحفوظ: <code>{esc(tokens_mod.mask_token(user_token))}</code>" if user_token else "⭕ ما كاين حتى User Token محفوظ"}</p>
+<form method="post" action="/tokens-user">
+<input type="password" name="user_token" placeholder="الصق الـ User Token الطويل الأمد" style="width:70%" autocomplete="off">
+<button class="primary">💾 حفظ الـ User Token</button>
+</form>
+<form method="post" action="/tokens-refresh"><button class="primary">🔄 جدّد توكنات الصفحات</button></form>
+</div>"""
     return f"""<!DOCTYPE html><html lang="ar"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NEWS OUSSAMA — توكنات الصفحات</title><style>{CSS}</style></head><body>
@@ -234,6 +247,7 @@ def tokens_page(message: str = "", ok: bool = True) -> str:
 <p>الطريقة الكاملة في <a href="https://github.com/123sportdz/news-oussama-auto-repost/blob/main/docs/get-page-tokens.md">docs/get-page-tokens.md</a> — باختصار: من تطبيق NEWS OUSSAMA (App ID 4770375176523569) جيب User Token من Graph API Explorer، بدّلو لطويل الأمد، وجيب توكن كل صفحة من <code>/me/accounts</code> (NewsDz9) أو من عقدة الصفحة مباشرة (الجزائر سبعة). الصق كل توكن في خانته هنا — يتحقق منو (نوع PAGE، صلاحية <code>pages_manage_posts</code>، والـ id يطابق الصفحة) ويتحفظ وحدو في ملف <code>.env</code> المحلي.</p>
 <p style="color:var(--muted);font-size:13px">التوكن ما يتبعتش لأي جهة غير graph.facebook.com للتحقق، وما يبانش كامل أبدا — غير أول 4 وآخر 4 حروف. <code>.env</code> ما يدخلش في Git.</p>
 </div>
+{refresh_card}
 {"".join(cards)}
 <p style="color:var(--muted)">البروفايل ينشر عبر facebook-cli — ما يحتاجش توكن.</p>
 <footer>NEWS OUSSAMA • إعادة النشر التلقائية</footer>
@@ -462,6 +476,26 @@ def _best_time_job() -> None:
                    + " — اضغط «طبّق الأوقات المقترحة» باش يعتمدها النشر")
     except Exception as exc:  # noqa: BLE001 — surfaced in the banner
         set_status(f"❌ خطأ أثناء حساب أفضل وقت: {exc}", False)
+
+
+def _refresh_tokens_job() -> None:
+    try:
+        cfg = load_config()
+        rows = tokens_mod.refresh_page_tokens(cfg)
+        ok_rows = [r for r in rows if r["status"] == "ok"]
+        bad = [f"{r['name']}: {r['error']}" for r in rows
+               if r["status"] != "ok"]
+        if rows and not bad:
+            set_status(f"🔄 تم تجديد توكنات {len(ok_rows)} صفحة ✅ — "
+                       f"النشر التلقائي جاهز")
+        elif ok_rows:
+            set_status("🔄 تجديد التوكنات (جزئي): " + " | ".join(bad), False)
+        elif rows:
+            set_status("🔄 تجديد التوكنات فشل: " + " | ".join(bad), False)
+        else:
+            set_status("🔄 ما كاين حتى صفحة تحتاج توكن", False)
+    except Exception as exc:  # noqa: BLE001 — surfaced in the banner
+        set_status(f"❌ خطأ أثناء تجديد التوكنات: {exc}", False)
 
 
 def _discover_job() -> None:
@@ -857,6 +891,27 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/tokens":
             messages, all_ok = _save_tokens(cfg, form)
             return self._send(tokens_page(" | ".join(messages), all_ok))
+        elif path == "/tokens-user":
+            raw = get("user_token").strip()
+            if not raw:
+                return self._send(tokens_page(
+                    "الصق الـ User Token أولا", False))
+            try:
+                me = tokens_mod._graph_get(
+                    "me", {"fields": "id,name", "access_token": raw},
+                    urllib.request.urlopen)
+                name = (me or {}).get("name") or ""
+            except ValueError as exc:
+                return self._send(tokens_page(
+                    f"❌ الـ User Token غير صالح: {exc} — ما تحفظش", False))
+            tokens_mod.write_env_tokens({"FB_USER_ACCESS_TOKEN": raw})
+            return self._send(tokens_page(
+                f"✅ تم حفظ الـ User Token ({name or 'مستخدم فيسبوك'}) — "
+                f"درك تقدر تجدّد توكنات الصفحات بزر واحد", True))
+        elif path == "/tokens-refresh":
+            set_status("⏳ جارٍ تجديد توكنات الصفحات …")
+            _run_in_background(_refresh_tokens_job)
+            return self._redirect_home()
         elif path == "/tokens-remove":
             page_id = get("page_id").strip()
             if page_id:
