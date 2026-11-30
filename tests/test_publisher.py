@@ -70,7 +70,7 @@ class PublishRoutingTest(unittest.TestCase):
     def test_publish_uses_per_page_token_even_without_fallback(self):
         calls = {}
 
-        def fake_graph(page_id, text, video_path, token):
+        def fake_graph(page_id, text, video_path, token, **kwargs):
             calls["token"] = token
             return {"id": "v1"}
 
@@ -256,11 +256,11 @@ class PhotoPublishTest(unittest.TestCase):
     def test_publish_routes_photo_to_photos_endpoint(self):
         calls = {}
 
-        def fake_photo(page_id, text, photo_path, token):
+        def fake_photo(page_id, text, photo_path, token, **kwargs):
             calls["photo"] = (page_id, token)
             return {"id": "p1"}
 
-        def fake_graph(page_id, text, video_path, token):
+        def fake_graph(page_id, text, video_path, token, **kwargs):
             calls["video"] = (page_id, token)
             return {"id": "v1"}
 
@@ -483,6 +483,114 @@ class GraphErrorClassificationTest(unittest.TestCase):
     def test_network_error_becomes_transient_error(self):
         with self.assertRaises(publisher.TransientPublishError):
             self._call(urllib.error.URLError("connection reset"))
+
+
+class ScheduleTest(unittest.TestCase):
+    """Scheduling: Graph rules (10 min – 30 days) and the
+    published=false + scheduled_publish_time fields."""
+
+    def test_parse_schedule_time(self):
+        from datetime import datetime
+        ts = publisher.parse_schedule_time("2026-12-01T20:00")
+        self.assertEqual(
+            ts, int(datetime.fromisoformat("2026-12-01T20:00").timestamp()))
+        self.assertIsNone(publisher.parse_schedule_time(""))
+        self.assertIsNone(publisher.parse_schedule_time("not-a-date"))
+
+    def test_validate_scheduled_at(self):
+        now = 1795000000
+        self.assertIsNotNone(
+            publisher.validate_scheduled_at(now + 60, now=now))
+        self.assertIsNotNone(
+            publisher.validate_scheduled_at(now + 31 * 24 * 3600, now=now))
+        self.assertIsNone(
+            publisher.validate_scheduled_at(now + 3600, now=now))
+        self.assertIsNotNone(publisher.validate_scheduled_at(None, now=now))
+
+    def test_graph_video_carries_schedule_fields(self):
+        tmp = Path(__file__).parent / "tmp-schedule"
+        tmp.mkdir(exist_ok=True)
+        video = tmp / "clip.mp4"
+        video.write_bytes(b"\x00\x00\x00\x18ftypmp42FAKEVIDEO")
+        seen = {}
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b'{"id": "987"}'
+
+        def fake_urlopen(req, timeout=None):
+            seen["req"] = req
+            return FakeResp()
+
+        try:
+            with mock.patch.object(publisher.urllib.request, "urlopen",
+                                   fake_urlopen):
+                publisher.publish_page_graph(
+                    "147624121772177", "cap", video, "token-news",
+                    scheduled_at=1795003600)
+        finally:
+            video.unlink()
+            tmp.rmdir()
+        body = seen["req"].data
+        self.assertIn(b'name="published"\r\n\r\nfalse', body)
+        self.assertIn(
+            b'name="scheduled_publish_time"\r\n\r\n1795003600', body)
+
+    def test_photo_carries_schedule_fields(self):
+        tmp = Path(__file__).parent / "tmp-schedule-photo"
+        tmp.mkdir(exist_ok=True)
+        photo = tmp / "pic.jpg"
+        photo.write_bytes(b"\xff\xd8\xff\xe0FAKEJPEG")
+        seen = {}
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b'{"id": "1122"}'
+
+        def fake_urlopen(req, timeout=None):
+            seen["req"] = req
+            return FakeResp()
+
+        try:
+            with mock.patch.object(publisher.urllib.request, "urlopen",
+                                   fake_urlopen):
+                publisher.publish_page_photo(
+                    "147624121772177", "cap", photo, "token-news",
+                    scheduled_at=1795003600)
+        finally:
+            photo.unlink()
+            tmp.rmdir()
+        body = seen["req"].data
+        self.assertIn(b'name="published"\r\n\r\nfalse', body)
+        self.assertIn(
+            b'name="scheduled_publish_time"\r\n\r\n1795003600', body)
+
+    def test_schedule_without_token_raises(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(publisher.PublishError):
+                publisher.publish(
+                    {"name": "NewsDz9", "page_id": "147624121772177"},
+                    "cap", Path("x.mp4"), token="",
+                    scheduled_at=1795003600)
+
+    def test_schedule_profile_raises(self):
+        with self.assertRaises(publisher.PublishError):
+            publisher.publish(
+                {"name": "profile", "kind": "profile"},
+                "cap", Path("x.mp4"), token="",
+                scheduled_at=1795003600)
 
 
 if __name__ == "__main__":

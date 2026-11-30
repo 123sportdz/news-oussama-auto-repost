@@ -266,7 +266,8 @@ def get_status() -> dict:
 # ------------------------------------------------------- background jobs ---
 
 def _publish_one(cfg: dict, pid: str, dest_name: str,
-                 token: str = "") -> tuple[bool, str]:
+                 token: str = "", scheduled_at: int | None = None,
+                 ) -> tuple[bool, str]:
     """Publish one ready post to one destination. Returns (ok, message).
 
     The token is resolved PER DESTINATION via
@@ -274,9 +275,12 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
     FB_PAGE_ACCESS_TOKEN_<page_id> or the env var in the destination's
     token_env first, the shared FB_PAGE_ACCESS_TOKEN only as a
     fallback). A token for NewsDz9 must never be sent for aljazaer07.
+    With ``scheduled_at`` the post is scheduled for that Unix time
+    instead of published now (the publish-window check does not apply
+    — the post goes live at the chosen time, not now).
     """
     windows = cfg.get("settings", {}).get("publish", {}).get("windows") or []
-    if not in_publish_window(windows):
+    if scheduled_at is None and not in_publish_window(windows):
         return False, (f"⏸ خارج أوقات النشر — النافذة القادمة "
                        f"{next_window_start(windows)}")
     ready = state_mod.load_json(READY, {})
@@ -308,7 +312,8 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
         # an abandoned flag) do not block an explicit click.
         clear_publish_failure(str(pid), dest_name)
         try:
-            result = publish(dest, text, rec["watermarked"], page_token)
+            result = publish(dest, text, rec["watermarked"], page_token,
+                             scheduled_at=scheduled_at)
         except ConsentMissingError as exc:
             record_publish_failure(str(pid), dest_name, exc,
                                    permanent=False)
@@ -325,7 +330,14 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
         except (KeyError, FileNotFoundError) as exc:
             return False, f"❌ {dest_name}: {exc}"
         clear_publish_failure(str(pid), dest_name)
+        if scheduled_at is not None and isinstance(result, dict):
+            result = {**result, "scheduled_at": int(scheduled_at)}
         state_mod.mark_published(str(pid), dest_name, result)
+    if scheduled_at is not None:
+        from datetime import datetime
+        when = datetime.fromtimestamp(int(scheduled_at)).strftime(
+            "%Y-%m-%d %H:%M")
+        return True, f"🕐 تمت جدولة النشر على {dest_name} لـ {when}: {result}"
     return True, f"✅ نُشر على {dest_name}: {result}"
 
 
@@ -349,6 +361,16 @@ def _publish_job(pid: str, dest_name: str | None) -> None:
         set_status(" | ".join(messages) or "لا توجد وجهات مفعّلة", all_ok)
     except Exception as exc:  # noqa: BLE001 — the banner must never stay on "publishing…"
         set_status(f"❌ خطأ أثناء النشر: {exc}", False)
+
+
+def _schedule_job(pid: str, dest_name: str, scheduled_at: int) -> None:
+    try:
+        cfg = load_config()
+        ok, msg = _publish_one(cfg, pid, dest_name,
+                               scheduled_at=scheduled_at)
+        set_status(msg, ok)
+    except Exception as exc:  # noqa: BLE001 — the banner must never stay on "scheduling…"
+        set_status(f"❌ خطأ أثناء الجدولة: {exc}", False)
 
 
 def _process_queue_job() -> None:
@@ -709,6 +731,20 @@ class Handler(BaseHTTPRequestHandler):
             set_status(f"⏳ جارٍ النشر إلى {get('destination')} …")
             _run_in_background(_publish_job, get("pid"), get("destination"))
             return self._redirect_home()
+        elif path == "/schedule":
+            from src.publisher import (parse_schedule_time,
+                                       validate_scheduled_at)
+            ts = parse_schedule_time(get("when"))
+            problem = (validate_scheduled_at(ts) if ts is not None
+                       else "وقت الجدولة غير صالح — اختر التاريخ والوقت")
+            if problem:
+                set_status(f"❌ الجدولة: {problem}", False)
+            else:
+                set_status(f"⏳ جارٍ جدولة النشر إلى "
+                           f"{get('destination')} …")
+                _run_in_background(_schedule_job, get("pid"),
+                                   get("destination"), ts)
+            return self._redirect_home()
         elif path == "/publish-all":
             set_status("⏳ جارٍ النشر إلى كل الوجهات …")
             _run_in_background(_publish_job, get("pid"), None)
@@ -933,7 +969,12 @@ def home_page() -> str:
                     f'<input type="hidden" name="pid" value="{esc(pid)}">'
                     f'<input type="hidden" name="destination" value="{esc(name)}">'
                     f'<button class="publish">🚀 نشر إلى {esc(name)}</button>'
-                    f'</form>')
+                    f'</form>'
+                    f'<form method="post" action="/schedule">'
+                    f'<input type="hidden" name="pid" value="{esc(pid)}">'
+                    f'<input type="hidden" name="destination" value="{esc(name)}">'
+                    f'<input type="datetime-local" name="when" required>'
+                    f'<button>🕐 جدولة</button></form>')
         actions = "".join(dest_parts)
         actions += (f'<form method="post" action="/publish-all">'
                     f'<input type="hidden" name="pid" value="{esc(pid)}">'
