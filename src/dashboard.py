@@ -941,6 +941,30 @@ class Handler(BaseHTTPRequestHandler):
             ok = send_telegram("🧪 NEWS OUSSAMA — التنبيهات خدامة ✅")
             set_status("✅ وصلت رسالة الاختبار على Telegram" if ok else
                        "❌ ما وصلتش — تحقق من توكن البوت ومعرّف الشات", ok)
+        elif path == "/whatsapp":
+            # WhatsApp Business secrets live in .env (never in
+            # config.yaml, which is tracked in git) — same pattern as
+            # Telegram and Page tokens.
+            updates = {}
+            if get("phone_number_id").strip():
+                updates["WHATSAPP_PHONE_NUMBER_ID"] = \
+                    get("phone_number_id").strip()
+            if get("access_token").strip():
+                updates["WHATSAPP_ACCESS_TOKEN"] = \
+                    get("access_token").strip()
+            if get("to").strip():
+                updates["WHATSAPP_TO"] = get("to").strip().lstrip("+")
+            if updates:
+                tokens_mod.write_env_tokens(updates)
+                set_status("💬 تم حفظ إعدادات واتساب في .env")
+            else:
+                set_status("الصق معرّف الرقم والتوكن ورقمك أولا", False)
+        elif path == "/whatsapp-test":
+            from src.notify import send_whatsapp
+            ok = send_whatsapp("🧪 NEWS OUSSAMA — التنبيهات خدامة ✅")
+            set_status("✅ وصلت رسالة الاختبار على واتساب" if ok else
+                       "❌ ما وصلتش — تحقق من الإعدادات، وراسل رقم "
+                       "العمل أولا (نافذة 24 ساعة)", ok)
         elif path == "/settings":
             settings = cfg.setdefault("settings", {})
             try:
@@ -1240,6 +1264,24 @@ def home_page() -> str:
 </form>
 <form method="post" action="/telegram-test"><button>🧪 ابعث رسالة اختبار</button></form>
 </div>"""
+    wa_id = env("WHATSAPP_PHONE_NUMBER_ID")
+    wa_token = env("WHATSAPP_ACCESS_TOKEN")
+    wa_to = env("WHATSAPP_TO")
+    wa_status = ("✅ مفعّلة" if wa_id and wa_token and wa_to else
+                 "❌ مش مفعّلة — الصق معرّف الرقم والتوكن ورقمك")
+    whatsapp_card = f"""
+<div class="card">
+<h2>💬 تنبيهات واتساب</h2>
+<p>{wa_status}{f" • الرقم <code>{esc(wa_to)}</code>" if wa_to else ""}{f" • التوكن <code>{esc(tokens_mod.mask_token(wa_token))}</code>" if wa_token else ""}</p>
+<p style="color:var(--muted);font-size:13px">نفس تنبيهات Telegram، على واتساب (WhatsApp Business). تحتاج رقم WhatsApp Business (معرّف الرقم + توكن دائم من Meta). ملاحظة صادقة: الرسالة النصية توصل غير إذا راسلت رقم العمل خلال آخر 24 ساعة — خارج هاد المدة ميتا تطلب قالب رسالة.</p>
+<form method="post" action="/whatsapp">
+<input name="phone_number_id" placeholder="معرّف رقم العمل" style="width:30%">
+<input type="password" name="access_token" placeholder="التوكن الدائم" style="width:35%" autocomplete="off">
+<input name="to" placeholder="رقمك (مثلا 213XXXXXXXXX)" style="width:25%">
+<button class="primary">💾 حفظ</button>
+</form>
+<form method="post" action="/whatsapp-test"><button>🧪 ابعث رسالة اختبار</button></form>
+</div>"""
     stats_cards = f"""
 <div class="stats">
 <div class="stat"><div class="num">{len(queue_urls)}</div><div class="lbl">في الطابور</div></div>
@@ -1288,6 +1330,7 @@ def home_page() -> str:
 {stats_cards}
 {token_card}
 {telegram_card}
+{whatsapp_card}
 
 <div class="card">
 <h2>📥 أضف منشور للطابور</h2>
