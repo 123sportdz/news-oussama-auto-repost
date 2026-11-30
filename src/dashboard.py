@@ -38,7 +38,7 @@ BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
 from src import tokens as tokens_mod  # noqa: E402
-from src.caption import build_caption  # noqa: E402
+from src.caption import build_caption, caption_for_destination  # noqa: E402
 from src.config import env, load_config, save_config  # noqa: E402
 from src import state as state_mod  # noqa: E402
 from src.diagnostics import DIAGNOSTICS, run_and_save  # noqa: E402
@@ -293,13 +293,8 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
         return False, f"المنشور منشور من قبل على {dest_name}"
     page_token = token_for_destination(
         dest, token or env("FB_PAGE_ACCESS_TOKEN"))
-    settings = cfg.get("settings", {})
-    cap = settings.get("caption", {})
     try:
-        text = build_caption(rec.get("caption", ""),
-                             cap.get("template", "{caption}"),
-                             int(cap.get("max_chars", 1024)),
-                             cap.get("hashtags") or [])
+        text = caption_for_destination(cfg, dest, rec.get("caption", ""))
     except (ValueError, TypeError) as exc:
         return False, f"❌ إعداد التسمية غير صالح: {exc}"
     # The check-publish-mark sequence runs under the lock: two clicks
@@ -670,6 +665,20 @@ class Handler(BaseHTTPRequestHandler):
             if i is None:
                 return self._send("<h1>400 — وجهة غير صالحة</h1>", status=400)
             cfg["destinations"][i]["page_id"] = get("page_id")
+        elif path == "/set-dest-caption":
+            i = idx(cfg.get("destinations", []))
+            if i is None:
+                return self._send("<h1>400 — وجهة غير صالحة</h1>", status=400)
+            dst = cfg["destinations"][i]
+            template = get("caption_template").strip()
+            if template:
+                dst["caption_template"] = template
+            elif "caption_template" in form:
+                dst.pop("caption_template", None)
+            if "hashtags" in form:
+                dst["hashtags"] = [t.strip() for t in
+                                   get("hashtags").split(",") if t.strip()]
+            set_status(f"✏️ تم حفظ تسمية الوجهة {dst.get('name', '')}")
         elif path == "/queue":
             url = get("url").strip()
             QUEUE.parent.mkdir(parents=True, exist_ok=True)
@@ -868,7 +877,12 @@ def home_page() -> str:
                f'<button>{"تعطيل" if d.get("enabled", True) else "تفعيل"}</button></form>'
              + f'<form method="post" action="/delete-destination">'
                f'<input type="hidden" name="i" value="{i}">'
-               f'<button>حذف</button></form>'),
+               f'<button>حذف</button></form>'
+             + f'<form method="post" action="/set-dest-caption">'
+               f'<input type="hidden" name="i" value="{i}">'
+               f'<input name="caption_template" value="{esc(d.get("caption_template") or "")}" placeholder="قالب النص (مثلا 🎬 {{caption}})" size="22">'
+               f'<input name="hashtags" value="{esc(", ".join(d.get("hashtags") or []))}" placeholder="هاشتاغات" size="14">'
+               f'<button>✏️ حفظ التسمية</button></form>'),
         ])
 
     queue_urls = ([l.strip() for l in QUEUE.read_text().splitlines()

@@ -10,7 +10,8 @@ from src import state as state_mod
 from src.monitor import (clear_publish_failure, file_sha256,
                          find_duplicate_by_hash, in_publish_window,
                          is_publish_abandoned, load_publish_failures,
-                         next_window_start, record_publish_failure)
+                         next_window_start, publish_commands,
+                         record_publish_failure)
 from src.publisher import (AuthPublishError, ConsentMissingError,
                            PublishError, TransientPublishError)
 
@@ -31,8 +32,26 @@ FIXTURE_REC = {"post_id": FIXTURE_PID, "caption": "نص تجريبي",
                "publish": [{"destination": "NewsDz9"}]}
 
 
-class DedupTest(unittest.TestCase):
-    def test_file_sha256(self):
+class PublishCommandsCaptionTest(unittest.TestCase):
+    def test_each_destination_gets_its_own_caption(self):
+        cfg = {
+            "settings": {"caption": {"template": "{caption}",
+                                     "max_chars": 1024,
+                                     "hashtags": ["عام"]}},
+            "destinations": [
+                {"name": "NewsDz9", "page_id": "1", "enabled": True,
+                 "caption_template": "🎬 {caption} | NewsDz9",
+                 "hashtags": ["NewsDz9"]},
+                {"name": "aljazaer07", "page_id": "2", "enabled": True},
+            ],
+        }
+        rec = {"post_id": "1", "caption": "هدف",
+               "watermarked": "/tmp/x-watermarked.mp4"}
+        cmds = publish_commands(cfg, rec)
+        texts = {c["destination"]: c["command"][c["command"].index("--text") + 1]
+                 for c in cmds if "--text" in c["command"]}
+        self.assertEqual(texts["NewsDz9"], "🎬 هدف | NewsDz9\n#NewsDz9")
+        self.assertEqual(texts["aljazaer07"], "هدف\n#عام")
         target = BASE / "state" / "downloads" / "hash-test.bin"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"news-oussama")

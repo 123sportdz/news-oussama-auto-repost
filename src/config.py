@@ -96,6 +96,15 @@ def validate_config(cfg: dict) -> list[str]:
                 f"destination {dst.get('name', '?')}: page_id missing — "
                 "publish once via the browser, then post read returns owner_id"
             )
+        if ("caption_template" in dst
+                and not isinstance(dst.get("caption_template"), str)):
+            problems.append(
+                f"destination {dst.get('name', '?')}: caption_template "
+                "must be a string")
+        if ("hashtags" in dst
+                and not isinstance(dst.get("hashtags"), list)):
+            problems.append(
+                f"destination {dst.get('name', '?')}: hashtags must be a list")
     settings = cfg.get("settings", {})
     for key, minimum in (("check_every_minutes", 1),
                          ("max_posts_per_check", 1)):

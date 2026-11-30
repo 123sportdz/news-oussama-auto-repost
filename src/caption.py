@@ -41,3 +41,25 @@ def truncate(text: str, max_chars: int) -> str:
     if " " in cut:
         cut = cut.rsplit(" ", 1)[0]
     return cut + "..."
+
+
+def caption_for_destination(cfg: dict, dest: dict, caption: str) -> str:
+    """Caption for one destination: its own template/hashtags win,
+    otherwise the global caption settings.
+
+    A destination with ``caption_template`` (e.g. "🎬 {caption} |
+    NEWS OUSSAMA") or ``hashtags`` (e.g. ["الجزائر_سبعة"]) gets its
+    own wording; a destination with neither falls back to the global
+    template/hashtags. An explicit empty ``hashtags: []`` on a
+    destination means "no hashtags for this page".
+    """
+    settings = (cfg.get("settings") or {}).get("caption", {}) or {}
+    template = dest.get("caption_template") or settings.get(
+        "template", "{caption}")
+    hashtags = (dest.get("hashtags") if dest.get("hashtags") is not None
+                else (settings.get("hashtags") or []))
+    try:
+        max_chars = int(settings.get("max_chars", 1024))
+    except (TypeError, ValueError):
+        max_chars = 1024
+    return build_caption(caption, template, max_chars, hashtags)

@@ -30,7 +30,7 @@ BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 
 from src import state as state_mod  # noqa: E402
-from src.caption import build_caption  # noqa: E402
+from src.caption import build_caption, caption_for_destination  # noqa: E402
 from src.config import (CONFIG_PATH, enabled_destinations, enabled_sources,  # noqa: E402
                         env, load_config, validate_config)
 from src.downloader import download_video, post_id_from_url, post_info  # noqa: E402
@@ -112,14 +112,11 @@ def publish_commands(cfg: dict, record: dict) -> list[dict]:
     and Professional Consent is approved; otherwise they stay queued.
     """
     settings = cfg.get("settings", {})
-    cap = settings.get("caption", {})
-    text = build_caption(record["caption"], cap.get("template", "{caption}"),
-                         int(cap.get("max_chars", 1024)),
-                         cap.get("hashtags") or [])
     cmds = []
     for d in cfg.get("destinations", []):
         if not d.get("enabled", True):
             continue
+        text = caption_for_destination(cfg, d, record["caption"])
         if d.get("kind") == "profile":
             cmds.append({
                 "destination": d["name"],
@@ -540,15 +537,11 @@ def publish_ready(cfg: dict, token: str = "") -> None:
     published_count = 0
     failed: list[str] = []
     for pid, rec in ready.items():
-        settings = cfg.get("settings", {})
-        cap = settings.get("caption", {})
-        text = build_caption(rec["caption"], cap.get("template", "{caption}"),
-                             int(cap.get("max_chars", 1024)),
-                             cap.get("hashtags") or [])
         for dest in cfg.get("destinations", []):
             if not dest.get("enabled", True):
                 continue
             name = dest["name"]
+            text = caption_for_destination(cfg, dest, rec["caption"])
             if state_mod.is_published(pid, name):
                 continue
             if is_publish_abandoned(pid, name):
