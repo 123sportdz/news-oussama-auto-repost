@@ -722,9 +722,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/add-destination":
             url = get("url").strip()
             if url:
-                cfg.setdefault("destinations", []).append({
-                    "url": url, "name": get("name").strip() or url,
-                    "page_id": get("page_id") or "", "enabled": True})
+                dest = {"url": url, "name": get("name").strip() or url,
+                        "page_id": get("page_id") or "", "enabled": True}
+                if get("kind").strip():
+                    dest["kind"] = get("kind").strip()
+                if get("account_id").strip():
+                    dest["account_id"] = get("account_id").strip()
+                cfg.setdefault("destinations", []).append(dest)
             else:
                 set_status("رابط الوجهة فارغ", False)
         elif path == "/toggle-source":
@@ -1051,7 +1055,8 @@ def home_page() -> str:
     dst_rows = []
     for i, d in enumerate(cfg.get("destinations", [])):
         dst_rows.append([
-            esc(d.get("name")), esc(d.get("page_id") or "— (ناقص)"),
+            esc(d.get("name")), esc(d.get("page_id") or d.get("account_id")
+                                     or "— (ناقص)"),
             "✅" if d.get("enabled", True) else "❌",
             (row_form("/set-page-id", {"i": i, "page_id": d.get("page_id") or ""},
                       "حفظ page_id")
@@ -1356,8 +1361,9 @@ def home_page() -> str:
 
 <div class="card">
 <h2>📄 الوجهات (صفحاتك)</h2>
-{table(dst_rows, ["الاسم", "page_id", "مفعّل", "إجراءات"])}
-{row_form("/add-destination", {"name": "", "url": "", "page_id": ""}, "إضافة وجهة")}
+{table(dst_rows, ["الاسم", "page_id / account_id", "مفعّل", "إجراءات"])}
+{row_form("/add-destination", {"name": "", "url": "", "page_id": "", "kind": "", "account_id": ""}, "إضافة وجهة")}
+<p style="color:var(--muted);font-size:13px">وجهة إنستغرام: النوع <code>instagram</code> ومعرّف الحساب <code>account_id</code> من <code>instagram-cli accounts</code> — نفس الكليب بالشعار يتنشر كـ Reel. النشر الأول قد يطلب موافقة (بطاقة) مثل facebook-cli.</p>
 </div>
 
 <div class="card">

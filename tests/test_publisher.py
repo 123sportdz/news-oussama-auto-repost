@@ -6,6 +6,7 @@ only a fallback when no per-page token is set.
 """
 import json
 import re
+import subprocess
 import unittest
 import urllib.error
 import urllib.parse
@@ -591,6 +592,129 @@ class ScheduleTest(unittest.TestCase):
                 {"name": "profile", "kind": "profile"},
                 "cap", Path("x.mp4"), token="",
                 scheduled_at=1795003600)
+
+
+class InstagramPublishTest(unittest.TestCase):
+    """Instagram reels via instagram-cli post-feed."""
+
+    def setUp(self):
+        self.tmp = Path(__file__).parent / "tmp-instagram"
+        self.tmp.mkdir(exist_ok=True)
+        self.video = self.tmp / "clip.mp4"
+        self.video.write_bytes(b"\x00\x00\x00\x18ftypmp42FAKEVIDEO")
+        self.cover = self.tmp / "clip-cover.jpg"
+        self.cover.write_bytes(b"\xff\xd8\xff\xe0FAKECOVER")
+        self.photo = self.tmp / "pic.jpg"
+        self.photo.write_bytes(b"\xff\xd8\xff\xe0FAKEJPEG")
+
+    def tearDown(self):
+        for p in self.tmp.iterdir():
+            p.unlink()
+        self.tmp.rmdir()
+
+    def test_video_cover_uses_cached_cover(self):
+        # cover already exists → ffmpeg is never called
+        with mock.patch.object(publisher.subprocess, "run") as run:
+            got = publisher.video_cover(self.video)
+            run.assert_not_called()
+        self.assertEqual(got, self.cover)
+
+    def test_video_cover_failure_raises(self):
+        video = self.tmp / "nocover.mp4"
+        video.write_bytes(b"fake")
+        failed = subprocess.CompletedProcess(
+            args=["ffmpeg"], returncode=1, stdout="", stderr="boom")
+        with mock.patch.object(publisher.subprocess, "run",
+                               return_value=failed):
+            with self.assertRaises(publisher.PublishError):
+                publisher.video_cover(video)
+
+    def test_reel_command_has_cover_and_caption(self):
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0,
+                stdout='{"id": "ig123"}', stderr="")
+
+        with mock.patch.object(publisher.subprocess, "run",
+                               side_effect=fake_run):
+            result = publisher.publish_instagram_cli(
+                "123456789", "ثنائية مازة", self.video)
+        self.assertEqual(result, {"id": "ig123"})
+        cmd = seen["cmd"]
+        self.assertEqual(cmd[:4], [publisher.INSTAGRAM_CLI, "post-feed",
+                                   "--account-id", "123456789"])
+        self.assertIn("--file", cmd)
+        self.assertIn(str(self.video), cmd)
+        self.assertIn("--cover", cmd)
+        self.assertIn(str(self.cover), cmd)
+        self.assertIn("--caption", cmd)
+        self.assertIn("ثنائية مازة", cmd)
+
+    def test_photo_command_has_no_cover(self):
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout='{"id": "ig9"}', stderr="")
+
+        with mock.patch.object(publisher.subprocess, "run",
+                               side_effect=fake_run):
+            publisher.publish_instagram_cli("123", "صورة", self.photo)
+        self.assertNotIn("--cover", seen["cmd"])
+
+    def test_scheduled_reel_passes_publish_at(self):
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout='{"id": "ig1"}', stderr="")
+
+        with mock.patch.object(publisher.subprocess, "run",
+                               side_effect=fake_run):
+            publisher.publish_instagram_cli(
+                "123", "cap", self.video, scheduled_at=1795003600)
+        self.assertIn("--publish-at", seen["cmd"])
+        idx = seen["cmd"].index("--publish-at")
+        self.assertTrue(seen["cmd"][idx + 1].startswith("2026-"))
+
+    def test_failed_cli_raises(self):
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=1, stdout="", stderr="no account")
+
+        with mock.patch.object(publisher.subprocess, "run",
+                               side_effect=fake_run):
+            with self.assertRaises(publisher.PublishError):
+                publisher.publish_instagram_cli("123", "cap", self.video)
+
+    def test_publish_routes_instagram_kind(self):
+        calls = {}
+
+        def fake_ig(account_id, text, video_path, **kwargs):
+            calls["account_id"] = account_id
+            return {"id": "ig1"}
+
+        orig = publisher.publish_instagram_cli
+        publisher.publish_instagram_cli = fake_ig
+        try:
+            publisher.publish(
+                {"name": "IG", "kind": "instagram",
+                 "account_id": "123456789"},
+                "cap", self.video, token="")
+        finally:
+            publisher.publish_instagram_cli = orig
+        self.assertEqual(calls["account_id"], "123456789")
+
+    def test_publish_instagram_without_account_id_raises(self):
+        with self.assertRaises(publisher.PublishError):
+            publisher.publish(
+                {"name": "IG", "kind": "instagram"},
+                "cap", self.video, token="")
 
 
 if __name__ == "__main__":

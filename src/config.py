@@ -91,7 +91,14 @@ def validate_config(cfg: dict) -> list[str]:
     for dst in cfg.get("destinations", []):
         if not dst.get("url") and not dst.get("page_id"):
             problems.append(f"destination {dst.get('name', '?')} has no url/page_id")
-        if dst.get("kind") != "profile" and not dst.get("page_id"):
+        if dst.get("kind") == "instagram":
+            if not dst.get("account_id"):
+                problems.append(
+                    f"destination {dst.get('name', '?')}: account_id "
+                    "missing — run instagram-cli accounts and paste the "
+                    "account id"
+                )
+        elif dst.get("kind") != "profile" and not dst.get("page_id"):
             problems.append(
                 f"destination {dst.get('name', '?')}: page_id missing — "
                 "publish once via the browser, then post read returns owner_id"

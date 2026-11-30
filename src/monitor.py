@@ -123,6 +123,25 @@ def publish_commands(cfg: dict, record: dict) -> list[dict]:
                 "command": ["facebook-cli", "post", "create", "--message", text,
                             "--file", record["watermarked"]],
             })
+        elif d.get("kind") == "instagram":
+            account_id = d.get("account_id") or ""
+            if not account_id:
+                cmds.append({"destination": d["name"],
+                             "blocked": "account_id missing — run "
+                             "instagram-cli accounts and paste the "
+                             "account id"})
+            else:
+                cmd = ["instagram-cli", "post-feed", "--account-id",
+                       account_id, "--file", record["watermarked"]]
+                wm = record["watermarked"]
+                if not str(wm).lower().endswith((".jpg", ".jpeg", ".png",
+                                                  ".webp")):
+                    from pathlib import Path as _Path
+                    stem = _Path(wm).stem
+                    cmd += ["--cover",
+                            str(_Path(wm).with_name(f"{stem}-cover.jpg"))]
+                cmd += ["--caption", text]
+                cmds.append({"destination": d["name"], "command": cmd})
         else:
             pid = d.get("page_id") or ""
             if not pid:

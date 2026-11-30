@@ -52,6 +52,28 @@ class PublishCommandsCaptionTest(unittest.TestCase):
                  for c in cmds if "--text" in c["command"]}
         self.assertEqual(texts["NewsDz9"], "🎬 هدف | NewsDz9\n#NewsDz9")
         self.assertEqual(texts["aljazaer07"], "هدف\n#عام")
+
+    def test_instagram_destination_gets_post_feed_command(self):
+        cfg = {
+            "settings": {"caption": {"template": "{caption}",
+                                     "max_chars": 1024, "hashtags": []}},
+            "destinations": [
+                {"name": "IG", "kind": "instagram",
+                 "account_id": "123456789", "enabled": True},
+                {"name": "IG-no-id", "kind": "instagram", "enabled": True},
+            ],
+        }
+        rec = {"post_id": "1", "caption": "هدف",
+               "watermarked": "/tmp/x-watermarked.mp4"}
+        cmds = publish_commands(cfg, rec)
+        by_dest = {c["destination"]: c for c in cmds}
+        ig = by_dest["IG"]["command"]
+        self.assertEqual(ig[:4], ["instagram-cli", "post-feed",
+                                  "--account-id", "123456789"])
+        self.assertIn("--cover", ig)
+        self.assertIn("/tmp/x-watermarked-cover.jpg", ig)
+        self.assertIn("blocked", by_dest["IG-no-id"])
+        self.assertIn("account_id", by_dest["IG-no-id"]["blocked"])
         target = BASE / "state" / "downloads" / "hash-test.bin"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"news-oussama")
