@@ -197,6 +197,18 @@ available" مع أنها عمومية — تم التحقق في 2026-11-20). ل
 إذا فشل يجرب تلقائيا معلومات yt-dlp لنفس الرابط (العنوان، الوصف،
 الناشر، التاريخ) — التحميل والمعالجة يكملوا بلا توقف.
 
+### التطويرات الجديدة — 2026-11-30 ✨
+
+1. **نشر الصور** — الاكتشاف يجيب صور المصادر (`/photo/?fbid=`)، تحميل + شعار + نشر كمنشور صورة عبر Graph `/{page-id}/photos`.
+2. **جدولة كليب لوقت معين** — في بطاقات الجاهز، اختر التاريخ والوقت واضغط "🕐 جدولة" (Graph: `published=false` + `scheduled_publish_time`؛ بين 10 دقائق و30 يوم من درك). الجدولة تحتاج توكن Graph — الـ CLI والبروفايل ما يجدولوش.
+3. **أفضل وقت نشر تلقائي** — من بيانات الجمهور (`page_fans_online`، آخر 28 يوم): زر "🔄 حساب أفضل وقت" يحسب أحسن 3 ساعات لكل صفحة، و"✅ طبّق الأوقات المقترحة" يعتمدها؛ مع `publish.auto_best_time: true` النشر يستعملها وحدو (بيانات أقدم من 7 أيام تتجاهل).
+4. **قائمة المنشورات الفاشلة** — بطاقة "⛔ منشورات فاشلة" في اللوحة تعرض كل (منشور، وجهة) فاشلة مع زر "🔄 إعادة المحاولة" (تبدأ من جديد، بلا حساب المحاولات القديمة) وزر حذف من القائمة.
+5. **تذييل وهاشتاغ لكل صفحة** — كل وجهة تقدر تحمل `caption_template` وهاشتاغات خاصة بيها في `config.yaml` أو من جدول الوجهات في اللوحة؛ بلا هادو يطبق الإعداد العام.
+6. **تجديد التوكنات بزر واحد** — الصق الـ User Token الطويل الأمد (60 يوم) مرة في صفحة التوكنات، وزر "🔄 جدّد توكنات الصفحات" يجيب توكن جديد لكل صفحة ويتحقق منو قبل الحفظ. التوكن الميت ما يعوّضش توكن خدام.
+7. **نشر على إنستغرام** — وجهة جديدة `kind: instagram` مع `account_id` (من `instagram-cli accounts`): نفس الكليب بالشعار يتنشر كـ Reel (الغلاف يتستخرج تلقائيا من أول إطار). النشر الأول قد يطلب موافقة (بطاقة) مثل facebook-cli.
+8. **مشاريع متعددة** — `python -m src.projects new <name>` ينشئ مشروع مستقل (`projects/<name>/` بمصادرو ووجهاتو وتوكناتو وسجل النشر تاعو)، والتشغيل بـ `NEWS_OUSSAMA_PROJECT=<name> python -m src.dashboard` أو `run-project.bat <name>` (ويندوز). المشروع الرئيسي (جذر المستودع) يشتغل بلا متغير.
+9. **تنبيهات واتساب** — نفس تنبيهات Telegram على واتساب (WhatsApp Business: `WHATSAPP_PHONE_NUMBER_ID` + `WHATSAPP_ACCESS_TOKEN` + `WHATSAPP_TO` في `.env` أو من بطاقة واتساب في اللوحة). ملاحظة صادقة: الرسالة النصية توصل غير إذا راسلت رقم العمل خلال آخر 24 ساعة — خارج هاد المدة ميتا تطلب قالب رسالة.
+
 ### كيفاش تجيب Page ID
 
 الـ ID ما يبانش في واجهة فيسبوك. الطريقة الصحيحة (Graph ID):
@@ -386,6 +398,46 @@ duplicate video. Only use this on content you have the right to repost.
   localhost-only trust.
 - **Session age in diagnostics:** the dashboard diagnostics show how
   old the Facebook discovery session is and warn past 60 days.
+
+### New in 2026-11-30 ✨
+
+- **Photo posts:** discovery picks up source photos (`/photo/?fbid=`);
+  they are downloaded, watermarked and published as photo posts via
+  Graph `/{page-id}/photos`.
+- **Scheduled publishing:** each ready card has a date-time picker and
+  a "🕐 Schedule" button (Graph `published=false` +
+  `scheduled_publish_time`; 10 minutes to 30 days ahead). Scheduling
+  needs a Graph token — the CLI and the profile cannot schedule.
+- **Best time to publish:** from page audience data (`page_fans_online`,
+  last 28 days) — "🔄 Calculate best time" computes the top 3 hours per
+  page, "✅ Apply suggested times" adopts them, and
+  `publish.auto_best_time: true` uses them automatically (data older
+  than 7 days is ignored).
+- **Failed publishes list:** the dashboard shows every failed
+  (post, destination) pair with a one-click retry (fresh start, old
+  attempts not counted) and a delete button.
+- **Per-destination captions:** each destination can carry its own
+  `caption_template` and hashtags in `config.yaml` or from the
+  destinations table; the global settings apply when none are set.
+- **One-click token refresh:** paste the long-lived User token once on
+  the Tokens page; "🔄 Refresh Page tokens" fetches and validates a
+  fresh token for every page before saving. A dead fetched token never
+  replaces a working one.
+- **Instagram publishing:** a new destination kind `instagram` with an
+  `account_id` (from `instagram-cli accounts`) publishes the same
+  watermarked clip as a Reel (cover auto-extracted from the first
+  frame). The first publish may ask for approval, like facebook-cli.
+- **Multi-project mode:** `python -m src.projects new <name>` scaffolds
+  an independent project under `projects/<name>/` with its own config,
+  state, tokens and publish history; run it with
+  `NEWS_OUSSAMA_PROJECT=<name> python -m src.dashboard` or
+  `run-project.bat <name>` (Windows). The repo root is the original
+  project and works with no variable.
+- **WhatsApp alerts:** the same Telegram alerts, on WhatsApp (WhatsApp
+  Business: `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`,
+  `WHATSAPP_TO`, or the dashboard WhatsApp card). Honest limit: plain
+  text only delivers inside the 24-hour customer-service window;
+  outside it Meta requires a message template.
 
 ### Tests
 
