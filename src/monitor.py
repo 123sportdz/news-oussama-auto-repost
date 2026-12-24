@@ -130,6 +130,14 @@ def publish_commands(cfg: dict, record: dict) -> list[dict]:
                 "command": ["facebook-cli", "post", "create", "--message", text,
                             "--file", record["watermarked"]],
             })
+        elif d.get("kind") == "tiktok":
+            # No CLI command exists: the draft upload runs in-process
+            # via the Content Posting API (see src/tiktok.py).
+            cmds.append({"destination": d["name"],
+                         "command": ["tiktok-inbox-draft",
+                                     "@" + str(d.get("username")
+                                               or "aljazaer7"),
+                                     record["watermarked"]]})
         elif d.get("kind") == "instagram":
             account_id = d.get("account_id") or ""
             if not account_id:
@@ -608,8 +616,11 @@ def publish_ready(cfg: dict, token: str = "") -> None:
                       f"{MAX_PUBLISH_ATTEMPTS} publish attempts")
                 continue
             try:
-                result = publish(dest, text, rec["watermarked"],
-                                 token_for_destination(dest, shared))
+                result = publish(
+                    dest, text, rec["watermarked"],
+                    token_for_destination(dest, shared),
+                    tiktok_transform=(cfg.get("settings", {})
+                                      .get("tiktok_transform")))
             except ConsentMissingError as exc:
                 print(f"  ⏸ {name}: {exc}")
                 _, _, first = record_publish_failure(

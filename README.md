@@ -209,6 +209,8 @@ available" مع أنها عمومية — تم التحقق في 2026-11-20). ل
 8. **مشاريع متعددة** — `python -m src.projects new <name>` ينشئ مشروع مستقل (`projects/<name>/` بمصادرو ووجهاتو وتوكناتو وسجل النشر تاعو)، والتشغيل بـ `NEWS_OUSSAMA_PROJECT=<name> python -m src.dashboard` أو `run-project.bat <name>` (ويندوز). المشروع الرئيسي (جذر المستودع) يشتغل بلا متغير.
 9. **تنبيهات واتساب** — نفس تنبيهات Telegram على واتساب (WhatsApp Business: `WHATSAPP_PHONE_NUMBER_ID` + `WHATSAPP_ACCESS_TOKEN` + `WHATSAPP_TO` في `.env` أو من بطاقة واتساب في اللوحة). ملاحظة صادقة: الرسالة النصية توصل غير إذا راسلت رقم العمل خلال آخر 24 ساعة — خارج هاد المدة ميتا تطلب قالب رسالة.
 
+10. **تيك توك (مسودة في الصندوق)** — وجهة `kind: tiktok` (معطّلة افتراضيا، `@aljazaer7`): المقطع يتحوّل لنسخة خاصة بتيك توك (تأطير 9:16 بخلفية مموّهة، شريط عنوان خبري، شعار صغير، توازن صوت، بداية/نهاية بهوية القناة) ويترفع **كمسودة** لصندوق الحساب عبر Content Posting API الرسمي (`video.upload`) — تنشرها بنقرة من التطبيق مع تعليقك. النشر المباشر العلني مقيّد بتدقيق تيك توك ويخرج خاصا قبلو؛ حد المسودات المعلقة 5 في 24 ساعة. التفعيل والتوكنات: `docs/tiktok.md`. التحويل تحرير مضيف لقيمة وما يضمنش عدم تصنيف المحتوى غير أصلي.
+
 ### كيفاش تجيب Page ID
 
 الـ ID ما يبانش في واجهة فيسبوك. الطريقة الصحيحة (Graph ID):
@@ -438,6 +440,17 @@ duplicate video. Only use this on content you have the right to repost.
   `WHATSAPP_TO`, or the dashboard WhatsApp card). Honest limit: plain
   text only delivers inside the 24-hour customer-service window;
   outside it Meta requires a message template.
+
+- **TikTok inbox drafts:** a `kind: tiktok` destination (disabled by
+  default, `@aljazaer7`) re-edits each clip into a TikTok version
+  (9:16 blurred-background reframe, headline banner, small logo,
+  loudnorm, branded freeze intro/outro) and uploads it as a **draft**
+  to the account inbox via the official Content Posting API
+  (`video.upload`) — you post it with one tap in the app, adding your
+  own commentary. Direct public posting is audit-gated and private
+  before it; pending drafts are capped at 5 per 24 hours. Setup and
+  tokens: `docs/tiktok.md`. The transform is a value-adding edit and
+  does not guarantee against unoriginal-content flags.
 
 ### Tests
 

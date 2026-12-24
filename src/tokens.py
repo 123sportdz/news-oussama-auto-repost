@@ -247,7 +247,7 @@ def refresh_page_tokens(cfg: dict, urlopen=None) -> list[dict]:
     stored = load_token_status()
     rows: list[dict] = []
     for dest in cfg.get("destinations", []):
-        if dest.get("kind") == "profile":
+        if dest.get("kind") in ("profile", "instagram", "tiktok"):
             continue
         page_id = str(dest.get("page_id") or "")
         name = dest.get("name") or page_id
@@ -307,7 +307,7 @@ def validate_stored_tokens(cfg: dict, urlopen=None) -> list[dict]:
     tokens = read_env_tokens()
     rows: list[dict] = []
     for dest in cfg.get("destinations", []):
-        if dest.get("kind") == "profile":
+        if dest.get("kind") in ("profile", "instagram", "tiktok"):
             continue
         page_id = str(dest.get("page_id") or "")
         name = dest.get("name") or page_id
@@ -346,7 +346,7 @@ def destination_token_status(cfg: dict) -> list[dict]:
     tokens = read_env_tokens()
     rows = []
     for dest in cfg.get("destinations", []):
-        if dest.get("kind") == "profile":
+        if dest.get("kind") in ("profile", "instagram", "tiktok"):
             continue
         page_id = str(dest.get("page_id") or "")
         key = env_key_for_page(page_id)

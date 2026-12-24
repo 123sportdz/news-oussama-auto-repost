@@ -466,7 +466,8 @@ def publish_instagram_cli(account_id: str, text: str,
 
 
 def publish(destination: dict, text: str, video_path: Path | str,
-             token: str = "", scheduled_at: int | None = None) -> dict:
+             token: str = "", scheduled_at: int | None = None,
+             tiktok_transform: dict | None = None) -> dict:
     """Publish to one destination, picking Graph API first, CLI second.
 
     Returns the publish response. Raises ConsentMissingError or
@@ -487,6 +488,15 @@ def publish(destination: dict, text: str, video_path: Path | str,
                 "run instagram-cli accounts and paste the account id")
         return publish_instagram_cli(account_id, text, video_path,
                                      scheduled_at=scheduled_at)
+    if destination.get("kind") == "tiktok":
+        if scheduled_at is not None:
+            raise PublishError(
+                "الجدولة غير مدعومة لتيك توك — المسودة تترفع لصندوق "
+                "الحساب وانت تنشرها من التطبيق وقت ما تحب")
+        # Imported here: src.tiktok imports this module's error types.
+        from src.tiktok import publish_tiktok
+        return publish_tiktok(destination, text, video_path,
+                              transform_settings=tiktok_transform)
     page_id = destination.get("page_id") or ""
     if not page_id:
         raise PublishError(
