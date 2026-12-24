@@ -29,7 +29,19 @@ DEFAULTS = {
                     "hashtags": []},
         "editor": {"crop_to_9x16": False, "max_duration_seconds": 0,
                    "loudnorm": False},
-        "publish": {"mode": "draft", "auto_best_time": False},
+        "publish": {"mode": "draft", "auto_best_time": False,
+                    "approval_required": False},
+        # Safety round (see src/safety.py / docs/safety.md): health
+        # expiry warnings, originality check (warn by default) and
+        # conservative per-destination rate limits (0 = off).
+        "safety": {"expiry_warn_days": 14,
+                   "originality_mode": "warn",
+                   "originality_min_score": 50,
+                   "duplicate_distance": 24,
+                   "rate_limits": {"max_per_hour": 2,
+                                   "max_per_day": 10,
+                                   "min_interval_minutes": 20}},
+        "backup": {"keep": 7, "max_age_hours": 24},
         # TikTok re-edit (see src/tiktok.py / docs/tiktok.md). Only
         # used by kind: tiktok destinations.
         "tiktok_transform": {"enabled": True, "headline": True,
@@ -161,6 +173,28 @@ def validate_config(cfg: dict) -> list[str]:
     auto_best = settings.get("publish", {}).get("auto_best_time")
     if auto_best is not None and not isinstance(auto_best, bool):
         problems.append("publish.auto_best_time must be true or false")
+    approval = settings.get("publish", {}).get("approval_required")
+    if approval is not None and not isinstance(approval, bool):
+        problems.append("publish.approval_required must be true or false")
+    safety = settings.get("safety") or {}
+    if safety.get("originality_mode", "warn") not in ("warn", "block"):
+        problems.append("safety.originality_mode must be warn or block")
+    for key in ("expiry_warn_days", "originality_min_score",
+                "duplicate_distance"):
+        value = safety.get(key)
+        if value is not None and (not isinstance(value, int)
+                                  or isinstance(value, bool)
+                                  or value < 0):
+            problems.append(f"safety.{key} must be a number >= 0")
+    for scope in [safety.get("rate_limits") or {}] + [
+            d.get("rate_limits") or {} for d in cfg.get("destinations", [])]:
+        for key in ("max_per_hour", "max_per_day",
+                    "min_interval_minutes"):
+            value = scope.get(key)
+            if value is not None and (not isinstance(value, int)
+                                      or isinstance(value, bool)
+                                      or value < 0):
+                problems.append(f"rate_limits.{key} must be a number >= 0")
     return problems
 
 

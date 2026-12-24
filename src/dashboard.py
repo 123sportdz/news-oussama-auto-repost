@@ -60,6 +60,7 @@ from src.monitor import (DL, QUEUE, READY, RunLock, _parse_window,  # noqa: E402
 from src.publisher import (AuthPublishError, ConsentMissingError,  # noqa: E402
                          PublishError, TransientPublishError, publish,
                          token_for_destination)
+from src import safety as safety_mod  # noqa: E402
 from src.stats import STATS, refresh_stats  # noqa: E402
 
 STATUS = BASE / "state" / "last_action.json"
@@ -317,6 +318,22 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
         return False, f"الوجهة {dest_name} معطّلة"
     if state_mod.is_published(str(pid), dest_name):
         return False, f"المنشور منشور من قبل على {dest_name}"
+    if safety_mod.approval_required(cfg):
+        status = safety_mod.approval_status(str(pid), dest_name)
+        if status == "rejected":
+            return False, f"🚫 مرفوض في وضع الموافقة — {dest_name}"
+        if status != "approved":
+            return False, (f"✋ يستنى الموافقة — وافق عليه أولا من "
+                           f"بطاقة المنشور ({dest_name})")
+    report = safety_mod.check_originality(cfg, rec, dest)
+    if safety_mod.originality_blocks(cfg, report):
+        return False, (f"⛔ محظور بفحص الأصالة "
+                       f"({report['score']}/100): "
+                       + "؛ ".join(report["issues"]))
+    if scheduled_at is None:
+        defer = safety_mod.check_rate_limit(cfg, dest)
+        if defer:
+            return False, f"⏸ {dest_name}: {defer}"
     page_token = token_for_destination(
         dest, token or env("FB_PAGE_ACCESS_TOKEN"))
     try:
@@ -354,9 +371,14 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
         except (KeyError, FileNotFoundError) as exc:
             return False, f"❌ {dest_name}: {exc}"
         clear_publish_failure(str(pid), dest_name)
-        if scheduled_at is not None and isinstance(result, dict):
-            result = {**result, "scheduled_at": int(scheduled_at)}
+        if isinstance(result, dict):
+            import time as _time
+            result = {**result, "published_at": int(_time.time())}
+            if scheduled_at is not None:
+                result["scheduled_at"] = int(scheduled_at)
         state_mod.mark_published(str(pid), dest_name, result)
+        safety_mod.register_published_phash(
+            str(pid), report.get("phash") or "", dest_name)
     if scheduled_at is not None:
         from datetime import datetime
         when = datetime.fromtimestamp(int(scheduled_at)).strftime(
@@ -538,6 +560,22 @@ def _diagnostics_job() -> None:
             set_status(f"🩺 الفحص: كل شيء سليم ({len(checks)}/{len(checks)})")
     except Exception as exc:  # noqa: BLE001 — surfaced in the banner
         set_status(f"❌ خطأ أثناء الفحص: {exc}", False)
+
+
+def _health_job() -> None:
+    try:
+        items = safety_mod.health_and_save(load_config(),
+                                           notify_on_issue=True)
+        bad = [i for i in items if i["status"] != "ok"]
+        if bad:
+            set_status(f"🩺 فحص الصحة: {len(items) - len(bad)}/"
+                       f"{len(items)} سليم — "
+                       + "؛ ".join(f"{i['name']}: {i['detail']}"
+                                   for i in bad[:3]), False)
+        else:
+            set_status(f"🩺 فحص الصحة: كل شيء سليم ({len(items)}/{len(items)})")
+    except Exception as exc:  # noqa: BLE001
+        set_status(f"❌ خطأ أثناء فحص الصحة: {exc}", False)
 
 
 def _run_in_background(target, *args) -> None:
@@ -899,6 +937,17 @@ class Handler(BaseHTTPRequestHandler):
             set_status("⏳ جارٍ اكتشاف منشورات جديدة من المصادر …")
             _run_in_background(_discover_job)
             return self._redirect_home()
+        elif path == "/health":
+            set_status("⏳ جارٍ فحص الصحة …")
+            _run_in_background(_health_job)
+            return self._redirect_home()
+        elif path in ("/approve", "/reject"):
+            status = "approved" if path == "/approve" else "rejected"
+            safety_mod.set_approval(get("pid"), get("destination"), status)
+            set_status(("✅ تمت الموافقة على " if status == "approved"
+                        else "🚫 تم رفض ")
+                       + f"{get('pid')} → {get('destination')}")
+            return self._redirect_home()
         elif path == "/diagnostics":
             set_status("⏳ جارٍ فحص النظام …")
             _run_in_background(_diagnostics_job)
@@ -1021,6 +1070,8 @@ class Handler(BaseHTTPRequestHandler):
             settings.setdefault("publish", {})["windows"] = windows
             settings.setdefault("publish", {})["auto_best_time"] = \
                 "auto_best_time" in form
+            settings.setdefault("publish", {})["approval_required"] = \
+                "approval_required" in form
             set_status("⚙️ تم حفظ الإعدادات")
         else:
             return self._send("<h1>404</h1>", status=404)
@@ -1127,6 +1178,33 @@ def home_page() -> str:
                         f'⚠️ فشل النشر إلى {esc(name)}: محاولة '
                         f'{fail["attempts"]}/3 — '
                         f'{esc(fail.get("error") or "")}</div>')
+                if safety_mod.approval_required(cfg):
+                    a_status = safety_mod.approval_status(pid, name)
+                    if a_status == "approved":
+                        dest_parts.append(
+                            f'<span class="badge ok">{esc(name)}: '
+                            f'✅ موافَق عليه</span>')
+                    elif a_status == "rejected":
+                        dest_parts.append(
+                            f'<span class="badge bad">{esc(name)}: '
+                            f'🚫 مرفوض</span>')
+                    else:
+                        dest_parts.append(
+                            f'<span class="badge warn">{esc(name)}: '
+                            f'✋ يستنى الموافقة</span>')
+                    dest_parts.append(
+                        f'<form method="post" action="/approve">'
+                        f'<input type="hidden" name="pid" value="{esc(pid)}">'
+                        f'<input type="hidden" name="destination" '
+                        f'value="{esc(name)}">'
+                        f'<button class="primary">✅ موافقة {esc(name)}'
+                        f'</button></form>'
+                        f'<form method="post" action="/reject">'
+                        f'<input type="hidden" name="pid" value="{esc(pid)}">'
+                        f'<input type="hidden" name="destination" '
+                        f'value="{esc(name)}">'
+                        f'<button class="danger">🚫 رفض {esc(name)}'
+                        f'</button></form>')
                 dest_parts.append(
                     f'<form method="post" action="/publish">'
                     f'<input type="hidden" name="pid" value="{esc(pid)}">'
@@ -1207,6 +1285,17 @@ def home_page() -> str:
     diag_html = (table(diag_rows, ["الفحص", "النتيجة"])
                  if diag_rows else
                  "<p style='color:var(--muted)'>لم يتم الفحص بعد — اضغط زر الفحص لتعرف واش خدام وواش معطّل.</p>")
+    health = safety_mod.load_health()
+    health_icons = {"ok": "✅ سليم", "warn": "⚠️ تحذير", "error": "❌ خطأ"}
+    health_rows = [[health_icons.get(i.get("status"), "") + " "
+                     + esc(i.get("name")), esc(i.get("detail") or "")]
+                    for i in health.get("items", [])]
+    health_html = (table(health_rows, ["البند", "النتيجة"])
+                   + (f"<p style='color:var(--muted);font-size:13px'>"
+                      f"آخر فحص: {esc(health.get('checked_at') or '')}</p>"
+                      if health.get("checked_at") else "")
+                   if health_rows else
+                   "<p style='color:var(--muted)'>لم يتم فحص الصحة بعد.</p>")
     stats_rows = []
     for pid, entry in stats.items():
         for dest, info in (entry.get("destinations") or {}).items():
@@ -1244,6 +1333,7 @@ def home_page() -> str:
 </select> |
 أوقات النشر <input name="windows" value="{esc(', '.join(pub.get('windows') or []))}" size="20" placeholder="18:00-23:00">
 <label><input type="checkbox" name="auto_best_time" value="1"{' checked' if pub.get('auto_best_time') else ''}> أفضل وقت تلقائي (من بيانات الجمهور)</label>
+<label><input type="checkbox" name="approval_required" value="1"{' checked' if pub.get('approval_required') else ''}> ✋ موافقة قبل النشر (كل مقطع يستنى موافقتك في اللوحة)</label>
 <button>⚙️ حفظ الإعدادات</button>
 </form>"""
 
@@ -1386,6 +1476,13 @@ def home_page() -> str:
 </div>
 
 {best_card}
+
+<div class="card">
+<h2>🩺 فحص الصحة (توكنات وإعدادات)</h2>
+<form method="post" action="/health"><button>🔍 فحص الصحة</button></form>
+{health_html}
+<p style="color:var(--muted);font-size:13px">يتحقق من صلاحية توكنات الصفحات وتاريخ انتهائها وانتهاء الوصول للبيانات، توكنات تيك توك/إنستغرام، الإعدادات وجلسة الاكتشاف. يشتغل وحدو مع كل دورة مراقب وينبّه عند التغيّر. التفاصيل في <code>docs/safety.md</code>.</p>
+</div>
 
 <div class="card">
 <h2>🩺 فحص النظام</h2>

@@ -44,3 +44,6 @@ state/monitor.lock
 backups/
 state/last_token_check
 state/monitor.lock
+state/health.json
+state/approvals.json
+state/originality.json

@@ -1,5 +1,7 @@
-"""Automatic backup of state/ — the publish history that prevents
-re-publishing.
+"""Automatic backup of state/ + config.yaml — the publish history
+that prevents re-publishing. Secrets are NEVER backed up: .env and
+the Facebook discovery session (state/fb-auth.json) are excluded
+explicitly.
 
 state/ (seen.json, published.json, ready.json, queue.txt, failed.txt)
 is the only thing standing between the project and re-publishing
@@ -34,9 +36,10 @@ BACKUP_DIR = BASE / "backups"
 KEEP_DEFAULT = 7
 MAX_AGE_HOURS_DEFAULT = 24
 
-# Never backed up: in-flight temp files and the run lock.
+# Never backed up: in-flight temp files, the run lock, and secrets —
+# .env (tokens) and the Facebook discovery session file.
 _SKIP_SUFFIXES = (".tmp",)
-_SKIP_NAMES = {"monitor.lock"}
+_SKIP_NAMES = {"monitor.lock", ".env", "fb-auth.json"}
 
 
 def _zip_name(now: datetime) -> str:
@@ -70,6 +73,9 @@ def backup_state(now: datetime | None = None,
             if "downloads" in path.relative_to(STATE_DIR).parts:
                 continue
             zf.write(path, path.relative_to(STATE_DIR))
+        config_file = BASE / "config.yaml"
+        if config_file.is_file():
+            zf.write(config_file, "config.yaml")
     for old in list_backups()[: -keep] if keep > 0 else []:
         old.unlink(missing_ok=True)
     return dest
@@ -102,7 +108,17 @@ def restore_state(zip_path: Path | str) -> Path:
             "a monitor run is active (state/monitor.lock exists) — "
             "stop the auto loop first, then restore")
     with zipfile.ZipFile(zip_path) as zf:
-        zf.extractall(STATE_DIR)
+        for member in zf.namelist():
+            # config.yaml goes back to the project root; everything
+            # else is state/. Refuse absolute/traversal names.
+            if member.startswith(("/", "..")) or "/../" in member:
+                continue
+            if member in (".env", "fb-auth.json"):
+                continue  # secrets are never restored from a backup
+            target = (BASE / "config.yaml" if member == "config.yaml"
+                      else STATE_DIR / member)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(zf.read(member))
     return STATE_DIR
 
 
