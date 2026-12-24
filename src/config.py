@@ -30,6 +30,15 @@ DEFAULTS = {
         "editor": {"crop_to_9x16": False, "max_duration_seconds": 0,
                    "loudnorm": False},
         "publish": {"mode": "draft", "auto_best_time": False},
+        # TikTok re-edit (see src/tiktok.py / docs/tiktok.md). Only
+        # used by kind: tiktok destinations.
+        "tiktok_transform": {"enabled": True, "headline": True,
+                             "logo_size_px": 140,
+                             "trim_start_seconds": 0,
+                             "trim_end_seconds": 0,
+                             "intro_seconds": 0.8,
+                             "outro_seconds": 0.5,
+                             "loudnorm": True},
     }
 }
 
@@ -99,14 +108,22 @@ def validate_config(cfg: dict) -> list[str]:
             continue
         if not dst.get("url") and not dst.get("page_id") and not dst.get("account_id"):
             problems.append(f"destination {dst.get('name', '?')} has no url/page_id")
-        if dst.get("kind") == "instagram":
+        if dst.get("kind") == "tiktok":
+            if not dst.get("username"):
+                problems.append(
+                    f"destination {dst.get('name', '?')}: username "
+                    "missing — TikTok destinations need the account "
+                    "username (tokens live in .env, see docs/tiktok.md)"
+                )
+        elif dst.get("kind") == "instagram":
             if not dst.get("account_id"):
                 problems.append(
                     f"destination {dst.get('name', '?')}: account_id "
                     "missing — run instagram-cli accounts and paste the "
                     "account id"
                 )
-        elif dst.get("kind") != "profile" and not dst.get("page_id"):
+        elif dst.get("kind") not in ("profile", "tiktok") \
+                and not dst.get("page_id"):
             problems.append(
                 f"destination {dst.get('name', '?')}: page_id missing — "
                 "publish once via the browser, then post read returns owner_id"

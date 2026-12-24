@@ -335,7 +335,9 @@ def _publish_one(cfg: dict, pid: str, dest_name: str,
         clear_publish_failure(str(pid), dest_name)
         try:
             result = publish(dest, text, rec["watermarked"], page_token,
-                             scheduled_at=scheduled_at)
+                             scheduled_at=scheduled_at,
+                             tiktok_transform=(cfg.get("settings", {})
+                                               .get("tiktok_transform")))
         except ConsentMissingError as exc:
             record_publish_failure(str(pid), dest_name, exc,
                                    permanent=False)
@@ -735,6 +737,8 @@ class Handler(BaseHTTPRequestHandler):
                     dest["kind"] = get("kind").strip()
                 if get("account_id").strip():
                     dest["account_id"] = get("account_id").strip()
+                if get("username").strip():
+                    dest["username"] = get("username").strip().lstrip("@")
                 cfg.setdefault("destinations", []).append(dest)
             else:
                 set_status("رابط الوجهة فارغ", False)
@@ -1371,8 +1375,9 @@ def home_page() -> str:
 <div class="card">
 <h2>📄 الوجهات (صفحاتك)</h2>
 {table(dst_rows, ["الاسم", "page_id / account_id", "مفعّل", "إجراءات"])}
-{row_form("/add-destination", {"name": "", "url": "", "page_id": "", "kind": "", "account_id": ""}, "إضافة وجهة")}
+{row_form("/add-destination", {"name": "", "url": "", "page_id": "", "kind": "", "account_id": "", "username": ""}, "إضافة وجهة")}
 <p style="color:var(--muted);font-size:13px">وجهة إنستغرام: النوع <code>instagram</code> ومعرّف الحساب <code>account_id</code> من <code>instagram-cli accounts</code> — نفس الكليب بالشعار يتنشر كـ Reel. النشر الأول قد يطلب موافقة (بطاقة) مثل facebook-cli.</p>
+<p style="color:var(--muted);font-size:13px">وجهة تيك توك: النوع <code>tiktok</code> واسم المستخدم في <code>username</code> (مثال <code>aljazaer7</code>) — المقطع يتحوّل لنسخة تيك توك ويترفع كمسودة لصندوق الحساب (توكنات في <code>.env</code>، شوف <code>docs/tiktok.md</code>) وتنشرها بنقرة من التطبيق. حد المسودات المعلقة 5 في 24 ساعة.</p>
 </div>
 
 <div class="card">

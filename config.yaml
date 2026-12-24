@@ -19,6 +19,15 @@ settings:
     mode: auto
     auto_best_time: false
     windows: []
+  tiktok_transform:
+    enabled: true
+    headline: true
+    logo_size_px: 140
+    trim_start_seconds: 0
+    trim_end_seconds: 0
+    intro_seconds: 0.8
+    outro_seconds: 0.5
+    loudnorm: true
   cleanup:
     keep_days: 30
   discovery:
@@ -47,3 +56,8 @@ destinations:
   name: Oussama — profile
   kind: profile
   enabled: true
+- url: https://www.tiktok.com/@aljazaer7
+  name: TikTok — الجزائر سبعة
+  kind: tiktok
+  username: aljazaer7
+  enabled: false
