@@ -615,6 +615,35 @@ def publish_ready(cfg: dict, token: str = "") -> None:
                 print(f"  ⛔ {pid} → {name}: abandoned after "
                       f"{MAX_PUBLISH_ATTEMPTS} publish attempts")
                 continue
+            # Safety round guards (src/safety.py): approval, then
+            # originality, then rate limits. All defer, none drop.
+            from src import safety as safety_mod
+            if safety_mod.approval_required(cfg):
+                status = safety_mod.approval_status(pid, name)
+                if status == "rejected":
+                    print(f"  🚫 {pid} → {name}: مرفوض في وضع الموافقة")
+                    continue
+                if status != "approved":
+                    print(f"  ✋ {pid} → {name}: يستنى الموافقة في اللوحة")
+                    if safety_mod.mark_approval_notified(pid, name):
+                        from src.notify import notify
+                        notify(f"✋ NEWS OUSSAMA — مقطع يستنى الموافقة\n"
+                               f"{(rec.get('caption') or '')[:120]}\n"
+                               f"الوجهة: {name} — وافق أو ارفض من اللوحة")
+                    continue
+            report = safety_mod.check_originality(cfg, rec, dest)
+            if report["issues"]:
+                print(f"  🔎 أصالة {pid} → {name}: "
+                      f"{report['score']}/100 — "
+                      + "؛ ".join(report["issues"]))
+            if safety_mod.originality_blocks(cfg, report):
+                print(f"  ⛔ {pid} → {name}: محظور بفحص الأصالة "
+                      f"({report['score']}/100)")
+                continue
+            defer = safety_mod.check_rate_limit(cfg, dest)
+            if defer:
+                print(f"  ⏸ {pid} → {name}: {defer}")
+                continue
             try:
                 result = publish(
                     dest, text, rec["watermarked"],
@@ -646,7 +675,12 @@ def publish_ready(cfg: dict, token: str = "") -> None:
                     failed.append(f"{name}: {exc}")
                 continue
             clear_publish_failure(pid, name)
+            if isinstance(result, dict):
+                result = {**result,
+                          "published_at": int(__import__("time").time())}
             state_mod.mark_published(pid, name, result)
+            safety_mod.register_published_phash(
+                pid, report.get("phash") or "", name)
             print(f"  ✅ published to {name}: {result}")
             published_count += 1
     if published_count or failed:
@@ -690,11 +724,24 @@ def main(argv: list[str] | None = None) -> None:
     # backup failure must never block the run.
     try:
         from src.backup import backup_state_if_due
-        dest = backup_state_if_due()
+        backup_cfg = settings.get("backup") or {}
+        dest = backup_state_if_due(
+            max_age_hours=int(backup_cfg.get("max_age_hours", 24) or 24),
+            keep=int(backup_cfg.get("keep", 7) or 7))
         if dest:
             print(f"  💾 state backed up to {dest}")
     except Exception as exc:  # noqa: BLE001 — backup is best-effort
         print(f"  ! state backup failed (continuing): {exc}")
+
+    try:
+        from src.safety import health_and_save
+        health = health_and_save(cfg, notify_on_issue=True)
+        bad = [i for i in health if i["status"] != "ok"]
+        if bad:
+            print(f"  🩺 فحص الصحة: {len(bad)} تحذير/خطأ — "
+                  + "؛ ".join(f"{i['name']}: {i['detail']}" for i in bad[:3]))
+    except Exception as exc:  # noqa: BLE001 — health never blocks the run
+        print(f"  ! health check failed (continuing): {exc}")
 
     if a.discover:
         from src.discover import discover_all

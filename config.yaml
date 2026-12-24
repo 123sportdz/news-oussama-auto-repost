@@ -18,7 +18,20 @@ settings:
   publish:
     mode: auto
     auto_best_time: false
+    approval_required: false
     windows: []
+  safety:
+    expiry_warn_days: 14
+    originality_mode: warn
+    originality_min_score: 50
+    duplicate_distance: 24
+    rate_limits:
+      max_per_hour: 2
+      max_per_day: 10
+      min_interval_minutes: 20
+  backup:
+    keep: 7
+    max_age_hours: 24
   tiktok_transform:
     enabled: true
     headline: true
